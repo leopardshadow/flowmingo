@@ -1,0 +1,16 @@
+.DS_Store
+.build/
+.swiftpm/
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+build/
+dist/
+*.app/
+*.dmg
+*.caf
+*.m4a
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
