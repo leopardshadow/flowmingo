@@ -75,7 +75,7 @@ enum SQLiteBinder {
         guard let data = try? JSONEncoder().encode(array) else {
             return "[]"
         }
-        return String(decoding: data, as: UTF8.self)
+        return String(bytes: data, encoding: .utf8) ?? "[]"
     }
 
     static func decodeStringArray(_ raw: String) -> [String] {

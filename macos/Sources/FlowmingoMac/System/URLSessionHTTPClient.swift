@@ -52,7 +52,7 @@ public final class MacURLSessionHTTPClient: HTTPClient, Sendable {
         }
 
         guard (200...299).contains(response.statusCode) else {
-            let body = response.data.isEmpty ? nil : String(decoding: response.data, as: UTF8.self)
+            let body = response.data.isEmpty ? nil : String(bytes: response.data, encoding: .utf8)
             throw GeminiAudioProvider.mapHTTPStatus(response.statusCode, responseBody: body)
         }
 

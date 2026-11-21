@@ -14,7 +14,7 @@ public final class AudioPlaybackController: ObservableObject {
 
     private var player: AVAudioPlayer?
     private var delegateBridge: PlaybackDelegateBridge?
-    private nonisolated(unsafe) var progressTask: Task<Void, Never>?
+    nonisolated(unsafe) private var progressTask: Task<Void, Never>?
 
     public init() {}
 

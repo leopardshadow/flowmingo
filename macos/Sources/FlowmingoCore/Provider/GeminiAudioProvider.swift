@@ -187,7 +187,7 @@ public struct GeminiAudioProvider: TranscriptionProvider {
 
         let latencyMs = Int(Date().timeIntervalSince(startTime) * 1000.0)
         guard (200...299).contains(response.statusCode) else {
-            let bodyText = response.data.isEmpty ? nil : String(decoding: response.data, as: UTF8.self)
+            let bodyText = response.data.isEmpty ? nil : String(bytes: response.data, encoding: .utf8)
             throw Self.mapHTTPStatus(response.statusCode, responseBody: bodyText)
         }
 

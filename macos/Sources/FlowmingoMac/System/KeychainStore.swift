@@ -81,7 +81,7 @@ public struct KeychainStore: APIKeyProviding, Sendable {
         guard let data = item as? Data else {
             return nil
         }
-        return String(decoding: data, as: UTF8.self)
+        return String(bytes: data, encoding: .utf8)
     }
 
     public func deleteAPIKey() throws {
