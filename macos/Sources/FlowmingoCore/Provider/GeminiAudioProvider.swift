@@ -59,7 +59,7 @@ public struct URLSessionHTTPClient: HTTPClient {
 
 /// Single-pass multimodal Gemini Flash transcription & writing-polish provider.
 public struct GeminiAudioProvider: TranscriptionProvider {
-    public static let defaultModel = "gemini-2.5-flash"
+    public static let defaultModel = "gemini-3.5-flash-lite"
     public static let defaultBaseURLString = "https://generativelanguage.googleapis.com"
 
     public let model: String
@@ -99,7 +99,8 @@ public struct GeminiAudioProvider: TranscriptionProvider {
         let systemPrompt = promptBuilder.buildSystemPrompt(dictionary: request.dictionaryEntries)
         let responseSchema = promptBuilder.buildResponseSchema()
         let base64Audio = request.audioData.base64EncodedString()
-        let thinkingConfig = shouldSendZeroThinkingBudget() ? GeminiThinkingConfig(thinkingBudget: 0) : nil
+        let thinkingConfig = buildThinkingConfig()
+        let temperature = usesLegacySamplingParameters() ? 0.1 : nil
 
         let payload = GeminiGenerateContentRequest(
             systemInstruction: GeminiContent(parts: [GeminiPart(text: systemPrompt)]),
@@ -119,7 +120,7 @@ public struct GeminiAudioProvider: TranscriptionProvider {
             ],
             generationConfig: GeminiGenerationConfig(
                 responseMimeType: "application/json",
-                temperature: 0.1,
+                temperature: temperature,
                 responseSchema: responseSchema,
                 thinkingConfig: thinkingConfig
             )
@@ -248,12 +249,28 @@ public struct GeminiAudioProvider: TranscriptionProvider {
         return TranscriptionError(kind: .unknown, message: error.localizedDescription)
     }
 
-    private func shouldSendZeroThinkingBudget() -> Bool {
+    private func buildThinkingConfig() -> GeminiThinkingConfig? {
         guard disableThinking else {
-            return false
+            return nil
         }
         let lowerModel = model.lowercased()
-        return lowerModel.contains("2.5") || lowerModel.contains("thinking")
+        if lowerModel.contains("2.5") || lowerModel.contains("thinking") {
+            return GeminiThinkingConfig(thinkingBudget: 0, thinkingLevel: nil)
+        }
+        if lowerModel.contains("3.5-flash-lite")
+            || lowerModel.contains("3.6-flash")
+            || lowerModel.contains("3.1-flash-lite") {
+            return GeminiThinkingConfig(thinkingBudget: nil, thinkingLevel: "minimal")
+        }
+        if lowerModel.contains("gemini-3") || lowerModel.contains("gemini-4") {
+            return GeminiThinkingConfig(thinkingBudget: nil, thinkingLevel: "low")
+        }
+        return nil
+    }
+
+    private func usesLegacySamplingParameters() -> Bool {
+        let lowerModel = model.lowercased()
+        return lowerModel.contains("gemini-2") || lowerModel.contains("gemini-1")
     }
 
     private static func isAuthInvalidBody(_ lowerBody: String) -> Bool {
@@ -317,12 +334,13 @@ private struct GeminiInlineData: Encodable {
 }
 
 private struct GeminiThinkingConfig: Encodable {
-    let thinkingBudget: Int
+    let thinkingBudget: Int?
+    let thinkingLevel: String?
 }
 
 private struct GeminiGenerationConfig: Encodable {
     let responseMimeType: String
-    let temperature: Double
+    let temperature: Double?
     let responseSchema: JSONValue
     let thinkingConfig: GeminiThinkingConfig?
 }

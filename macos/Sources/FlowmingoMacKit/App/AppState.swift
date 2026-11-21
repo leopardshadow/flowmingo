@@ -38,9 +38,11 @@ public struct NoInputPopupState: Identifiable, Sendable, Equatable {
 @MainActor
 public final class AppState: ObservableObject {
     public static let defaultModels: [String] = [
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-2.0-flash"
+        "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3.8-flash",
+        "gemini-4-hydrogen",
+        "gemini-2.5-flash-lite"
     ]
 
     private enum DefaultsKey {

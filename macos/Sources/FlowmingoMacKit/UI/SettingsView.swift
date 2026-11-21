@@ -110,7 +110,7 @@ private struct GeneralSettingsTab: View {
                 }
 
                 HStack {
-                    TextField("自訂模型 ID（例如 gemini-2.5-flash）", text: $customModelInput)
+                    TextField("自訂模型 ID（例如 gemini-3.5-flash-lite）", text: $customModelInput)
                         .textFieldStyle(.roundedBorder)
                     Button("套用") {
                         appState.updateSelectedModel(customModelInput)

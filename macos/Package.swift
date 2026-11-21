@@ -38,6 +38,10 @@ packageProducts.append(contentsOf: [
     .executable(
         name: "FlowmingoMac",
         targets: ["FlowmingoMac"]
+    ),
+    .executable(
+        name: "FlowmingoLiveE2E",
+        targets: ["FlowmingoLiveE2E"]
     )
 ])
 packageTargets.append(contentsOf: [
@@ -50,6 +54,11 @@ packageTargets.append(contentsOf: [
         name: "FlowmingoMac",
         dependencies: ["FlowmingoCore", "FlowmingoMacKit"],
         path: "Sources/FlowmingoMac"
+    ),
+    .executableTarget(
+        name: "FlowmingoLiveE2E",
+        dependencies: ["FlowmingoCore", "FlowmingoMacKit"],
+        path: "Sources/FlowmingoLiveE2E"
     ),
     .testTarget(
         name: "FlowmingoMacTests",
