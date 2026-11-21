@@ -45,7 +45,7 @@ public struct MacFocusDetector: FocusDetecting, Sendable {
             return false
         }
 
-        let element = unsafeBitCast(ref, to: AXUIElement.self)
+        let element = unsafeDowncast(ref, to: AXUIElement.self)
         _ = AXUIElementSetMessagingTimeout(element, 0.5)
         if let enabled = boolAttribute(element, attribute: kAXEnabledAttribute), !enabled {
             return false

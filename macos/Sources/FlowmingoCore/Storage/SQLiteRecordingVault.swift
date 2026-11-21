@@ -3,8 +3,8 @@ import Foundation
 
 /// Durable SQLite (WAL + synchronous=FULL) recording & personal dictionary vault.
 public actor SQLiteRecordingVault: RecordingVaulting {
-    public let databaseURL: URL
-    public let recordingsDirectoryURL: URL
+    nonisolated public let databaseURL: URL
+    nonisolated public let recordingsDirectoryURL: URL
 
     private let connection: SQLiteConnectionHandle
 
