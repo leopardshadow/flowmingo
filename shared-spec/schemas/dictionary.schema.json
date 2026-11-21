@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flowmingo.local/schemas/dictionary.schema.json",
+  "title": "DictionaryEntry",
+  "description": "Cross-platform schema for a Flowmingo personal dictionary vocabulary entry.",
+  "type": "object",
+  "required": [
+    "id",
+    "term",
+    "hints",
+    "enabled",
+    "createdAt",
+    "updatedAt",
+    "syncStatus"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "term": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Exact canonical spelling and casing to output."
+    },
+    "hints": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Common phonetic approximations, aliases, or frequent misrecognitions."
+    },
+    "note": {
+      "type": ["string", "null"],
+      "description": "Optional brief context to disambiguate usage."
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "syncStatus": {
+      "type": "string",
+      "enum": ["localOnly", "pendingUpload", "synced"]
+    }
+  }
+}

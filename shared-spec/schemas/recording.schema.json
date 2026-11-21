@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flowmingo.local/schemas/recording.schema.json",
+  "title": "RecordingRecord",
+  "description": "Cross-platform schema for a Flowmingo voice dictation recording and transcription history entry.",
+  "type": "object",
+  "required": [
+    "id",
+    "createdAt",
+    "updatedAt",
+    "status",
+    "retryCount",
+    "syncStatus"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Unique identifier for this recording."
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "recording",
+        "cancelledSaved",
+        "recordedPending",
+        "transcribing",
+        "retryingScheduled",
+        "failedActionRequired",
+        "completed"
+      ]
+    },
+    "audioRelativePath": {
+      "type": ["string", "null"],
+      "description": "Relative path under recordings vault directory (null only if user explicitly deleted audio)."
+    },
+    "audioFormat": {
+      "type": ["string", "null"],
+      "enum": ["caf", "m4a", "wav", null]
+    },
+    "audioSizeBytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "durationSeconds": {
+      "type": "number",
+      "minimum": 0
+    },
+    "rawTranscript": {
+      "type": ["string", "null"],
+      "description": "Faithful raw speech-to-text transcript."
+    },
+    "polishedText": {
+      "type": ["string", "null"],
+      "description": "Concise, formatted written output."
+    },
+    "detectedLanguages": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "errorKind": {
+      "type": ["string", "null"],
+      "enum": [
+        "networkOffline",
+        "timeout",
+        "rateLimited",
+        "serverError",
+        "authInvalid",
+        "quotaExceeded",
+        "audioCorrupted",
+        "invalidResponse",
+        "unknown",
+        null
+      ]
+    },
+    "errorMessage": {
+      "type": ["string", "null"]
+    },
+    "retryCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "nextRetryAt": {
+      "type": ["string", "null"],
+      "format": "date-time"
+    },
+    "micDeviceName": {
+      "type": ["string", "null"]
+    },
+    "targetAppBundleId": {
+      "type": ["string", "null"]
+    },
+    "providerId": {
+      "type": ["string", "null"],
+      "description": "Identifier of the transcription engine used, e.g. gemini-flash."
+    },
+    "latencyMs": {
+      "type": ["integer", "null"],
+      "minimum": 0
+    },
+    "syncStatus": {
+      "type": "string",
+      "enum": ["localOnly", "pendingUpload", "synced"],
+      "description": "Reserved for future multi-device sync across macOS, Android, and Windows."
+    }
+  }
+}
