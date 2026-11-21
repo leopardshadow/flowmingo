@@ -211,23 +211,20 @@ private actor StaticCAFAudioCapture: AudioCapturing {
         self.sourceCAF = sourceCAF
     }
 
-    func activeMicrophoneName() async -> String {
-        "Live E2E Speech Input"
-    }
-
     func startPreRoll() async {}
     func discardPreRoll() async {}
 
-    func startRecording(to url: URL) async throws {
-        activeURL = url
+    func startRecording(to fileURL: URL) async throws -> AudioCaptureStartInfo {
+        activeURL = fileURL
         try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
+            at: fileURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        if FileManager.default.fileExists(atPath: url.path) {
-            try FileManager.default.removeItem(at: url)
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            try FileManager.default.removeItem(at: fileURL)
         }
-        try FileManager.default.copyItem(at: sourceCAF, to: url)
+        try FileManager.default.copyItem(at: sourceCAF, to: fileURL)
+        return AudioCaptureStartInfo(micDeviceName: "Live E2E Speech Input")
     }
 
     func stopRecording() async throws -> AudioCaptureStopInfo {
@@ -254,11 +251,11 @@ private struct StaticFocusDetector: FocusDetecting {
 }
 
 private struct NoOpTextInserter: TextInserting {
-    func paste(_ text: String) async throws {}
+    func insertText(_ text: String) async throws {}
 }
 
 private struct StaticAPIKeyProvider: APIKeyProviding {
     let apiKey: String
-    func loadAPIKey() async throws -> String? { apiKey }
+    func currentAPIKey() async -> String? { apiKey }
 }
 #endif
