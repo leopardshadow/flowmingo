@@ -45,3 +45,25 @@ cd macos
 swift test
 swiftlint lint --strict --no-cache --config .swiftlint.yml
 ```
+
+## E2E 測試與實機驗證
+
+Flowmingo 具備三層端對端（E2E）測試架構，會在每次 `swift test` 與 GitHub Actions `macos-15` CI 自動驗證：
+
+1. **Layer 1 — 跨平台 Core 全鏈路 E2E**（`FlowmingoCoreTests/EndToEndPipelineTests.swift`）：串聯真實 `SQLiteRecordingVault`、`PromptBuilder`、`GeminiAudioProvider`、`DictationCoordinator`、`HotkeyStateMachine`、`SilentMicWatchdog` 與 `ProactiveRetryPolicy`，涵蓋個人字典、Gemini 2.5 Flash `thought` 過濾、跨重啟 Crash Recovery 及 200 次混合壓力零遺失驗證。
+2. **Layer 2 — macOS 系統層 E2E**（`FlowmingoMacTests/`）：於 macOS 實機／CI 執行真實 `AVAudioFile` 16kHz PCM `.caf` 合成、`MacAudioCompressor` AAC `.m4a` 轉檔驗證、安全音檔替換與 `PreRollRingBuffer` 測試。
+3. **Layer 3 — 真實語音 + Live Gemini API 實機煙霧測試**（`LiveGeminiE2ETests.swift`）：在未設定 `GEMINI_API_KEY` 時自動 `XCTSkip`（保持 CI 全綠）；於本機 Mac 執行下列指令即可透過 `/usr/bin/say`（或自訂音檔）跑完整真實 API 流程：
+
+```bash
+GEMINI_API_KEY="你的_GEMINI_API_KEY" ./macos/scripts/run-live-e2e.sh
+
+# 選用：改用自己的錄音檔或指定模型
+GEMINI_API_KEY="你的_GEMINI_API_KEY" \
+  FLOWMINGO_E2E_AUDIO="/path/to/sample.caf" \
+  GEMINI_MODEL="gemini-2.5-flash" \
+  ./macos/scripts/run-live-e2e.sh
+```
+
+### App 圖示（`AppIcon.icns`）自動封裝
+
+待正式 Logo 定案後，只需將 `1024×1024` 的 PNG 放置於 `macos/Resources/AppIcon.png`，再執行 `./macos/scripts/build-app.sh`，腳本即會透過 `sips` 與 `iconutil` 自動產生 `AppIcon.icns` 並寫入 `Info.plist`（尚未放置時會安全略過，不影響建置）。

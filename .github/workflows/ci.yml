@@ -27,16 +27,25 @@ jobs:
         working-directory: macos
         run: swiftlint lint --strict --no-cache --config .swiftlint.yml
 
-      - name: Run FlowmingoCore tests
+      - name: Run FlowmingoCore & FlowmingoMac E2E tests
         working-directory: macos
         run: swift test
 
-      - name: Build FlowmingoCore & FlowmingoMac
+      - name: Build FlowmingoCore, FlowmingoMacKit & FlowmingoMac
         working-directory: macos
         run: swift build -c release
 
-      - name: Validate build-app.sh syntax
-        run: bash -n macos/scripts/build-app.sh
+      - name: Validate shell scripts syntax
+        run: |
+          bash -n macos/scripts/build-app.sh
+          bash -n macos/scripts/run-live-e2e.sh
+
+      - name: Assemble and verify Flowmingo.app bundle
+        run: |
+          ./macos/scripts/build-app.sh
+          test -x macos/build/Flowmingo.app/Contents/MacOS/FlowmingoMac
+          plutil -lint macos/build/Flowmingo.app/Contents/Info.plist
+          codesign --verify --deep --strict macos/build/Flowmingo.app
 
   linux-core-tests:
     name: Ubuntu (FlowmingoCore Tests)

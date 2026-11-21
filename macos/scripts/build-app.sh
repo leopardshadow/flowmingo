@@ -36,6 +36,32 @@ mkdir -p "${MACOS_BIN_DIR}" "${RESOURCES_DIR}"
 cp "${BUILT_BINARY}" "${MACOS_BIN_DIR}/${EXECUTABLE_NAME}"
 chmod +x "${MACOS_BIN_DIR}/${EXECUTABLE_NAME}"
 
+APP_ICON_PNG="${MACOS_DIR}/Resources/AppIcon.png"
+ICON_PLIST_ENTRY=""
+if [[ -f "${APP_ICON_PNG}" ]]; then
+  echo "==> Generating AppIcon.icns from ${APP_ICON_PNG}..."
+  ICONSET_DIR="${BUILD_DIR}/AppIcon.iconset"
+  rm -rf "${ICONSET_DIR}"
+  mkdir -p "${ICONSET_DIR}"
+
+  sips -z 16 16     "${APP_ICON_PNG}" --out "${ICONSET_DIR}/icon_16x16.png" >/dev/null
+  sips -z 32 32     "${APP_ICON_PNG}" --out "${ICONSET_DIR}/icon_16x16@2x.png" >/dev/null
+  sips -z 32 32     "${APP_ICON_PNG}" --out "${ICONSET_DIR}/icon_32x32.png" >/dev/null
+  sips -z 64 64     "${APP_ICON_PNG}" --out "${ICONSET_DIR}/icon_32x32@2x.png" >/dev/null
+  sips -z 128 128   "${APP_ICON_PNG}" --out "${ICONSET_DIR}/icon_128x128.png" >/dev/null
+  sips -z 256 256   "${APP_ICON_PNG}" --out "${ICONSET_DIR}/icon_128x128@2x.png" >/dev/null
+  sips -z 256 256   "${APP_ICON_PNG}" --out "${ICONSET_DIR}/icon_256x256.png" >/dev/null
+  sips -z 512 512   "${APP_ICON_PNG}" --out "${ICONSET_DIR}/icon_256x256@2x.png" >/dev/null
+  sips -z 512 512   "${APP_ICON_PNG}" --out "${ICONSET_DIR}/icon_512x512.png" >/dev/null
+  sips -z 1024 1024 "${APP_ICON_PNG}" --out "${ICONSET_DIR}/icon_512x512@2x.png" >/dev/null
+
+  iconutil -c icns "${ICONSET_DIR}" -o "${RESOURCES_DIR}/AppIcon.icns"
+  rm -rf "${ICONSET_DIR}"
+  ICON_PLIST_ENTRY=$'    <key>CFBundleIconFile</key>\n    <string>AppIcon</string>\n'
+else
+  echo "==> No macos/Resources/AppIcon.png found; skipping AppIcon.icns generation."
+fi
+
 cat > "${CONTENTS_DIR}/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -47,7 +73,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
     <string>${APP_NAME}</string>
     <key>CFBundleExecutable</key>
     <string>${EXECUTABLE_NAME}</string>
-    <key>CFBundleIdentifier</key>
+${ICON_PLIST_ENTRY}    <key>CFBundleIdentifier</key>
     <string>${BUNDLE_ID}</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>

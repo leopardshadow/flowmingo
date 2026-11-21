@@ -71,7 +71,15 @@ public struct MacAudioCompressor: AudioCompressing, Sendable {
 
         let needsConversion = sourceFormat.sampleRate != targetPCMFormat.sampleRate
             || sourceFormat.channelCount != targetPCMFormat.channelCount
-        let converter = needsConversion ? AVAudioConverter(from: sourceFormat, to: targetPCMFormat) : nil
+        let converter: AVAudioConverter?
+        if needsConversion {
+            guard let created = AVAudioConverter(from: sourceFormat, to: targetPCMFormat) else {
+                throw AudioCompressionError.invalidProcessingFormat
+            }
+            converter = created
+        } else {
+            converter = nil
+        }
 
         let aacSettings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,

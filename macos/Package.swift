@@ -30,19 +30,33 @@ var packageTargets: [Target] = [
 ]
 
 #if os(macOS)
-packageProducts.append(
+packageProducts.append(contentsOf: [
+    .library(
+        name: "FlowmingoMacKit",
+        targets: ["FlowmingoMacKit"]
+    ),
     .executable(
         name: "FlowmingoMac",
         targets: ["FlowmingoMac"]
     )
-)
-packageTargets.append(
+])
+packageTargets.append(contentsOf: [
+    .target(
+        name: "FlowmingoMacKit",
+        dependencies: ["FlowmingoCore"],
+        path: "Sources/FlowmingoMacKit"
+    ),
     .executableTarget(
         name: "FlowmingoMac",
-        dependencies: ["FlowmingoCore"],
+        dependencies: ["FlowmingoCore", "FlowmingoMacKit"],
         path: "Sources/FlowmingoMac"
+    ),
+    .testTarget(
+        name: "FlowmingoMacTests",
+        dependencies: ["FlowmingoCore", "FlowmingoMacKit"],
+        path: "Tests/FlowmingoMacTests"
     )
-)
+])
 #endif
 
 let package = Package(

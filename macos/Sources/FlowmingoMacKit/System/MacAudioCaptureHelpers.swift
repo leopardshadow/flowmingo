@@ -3,8 +3,8 @@ import AVFoundation
 import Foundation
 
 /// Pure PCM buffer conversion and pre-roll ring buffer helpers used by MacAudioCaptureEngine.
-enum MacAudioPCMHelper {
-    static func convertBuffer(
+public enum MacAudioPCMHelper {
+    public static func convertBuffer(
         _ inputBuffer: AVAudioPCMBuffer,
         converter: AVAudioConverter,
         targetFormat: AVAudioFormat
@@ -33,7 +33,7 @@ enum MacAudioPCMHelper {
         return outputBuffer
     }
 
-    static func extractMonoSamples(from buffer: AVAudioPCMBuffer) -> [Float] {
+    public static func extractMonoSamples(from buffer: AVAudioPCMBuffer) -> [Float] {
         guard let channelData = buffer.floatChannelData else {
             return []
         }
@@ -42,7 +42,7 @@ enum MacAudioPCMHelper {
         return Array(pointer)
     }
 
-    static func writeSamples(
+    public static func writeSamples(
         _ samples: [Float],
         format: AVAudioFormat,
         to file: AVAudioFile
@@ -68,16 +68,18 @@ enum MacAudioPCMHelper {
     }
 }
 
-struct PreRollRingBuffer {
+public typealias MacAudioCaptureHelpers = MacAudioPCMHelper
+
+public struct PreRollRingBuffer: Sendable {
     private var storage: [Float] = []
     private let capacity: Int
 
-    init(capacity: Int) {
+    public init(capacity: Int) {
         self.capacity = max(1, capacity)
         storage.reserveCapacity(self.capacity)
     }
 
-    mutating func append(_ samples: [Float]) {
+    public mutating func append(_ samples: [Float]) {
         guard !samples.isEmpty else {
             return
         }
@@ -92,13 +94,13 @@ struct PreRollRingBuffer {
         }
     }
 
-    mutating func drain() -> [Float] {
+    public mutating func drain() -> [Float] {
         let result = storage
         storage.removeAll(keepingCapacity: true)
         return result
     }
 
-    mutating func clear() {
+    public mutating func clear() {
         storage.removeAll(keepingCapacity: true)
     }
 }

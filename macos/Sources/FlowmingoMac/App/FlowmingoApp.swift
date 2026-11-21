@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import FlowmingoCore
+import FlowmingoMacKit
 import SwiftUI
 
 @main
