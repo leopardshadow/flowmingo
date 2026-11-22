@@ -10,7 +10,7 @@ AI 語音輸入與書面整理工具（類 Typeless 體驗），以**零遺失�
 | :--- | :---: | :--- | :--- |
 | **macOS（Apple Silicon, 15+）** | 已完成 MVP + CI 全綠 | 原生 Swift 6 / SwiftUI / CoreAudio / SQLite WAL | [docs/implementation-plan.md](docs/implementation-plan.md) |
 | **Android（API 26+）** | 已完成 MVP | 原生 Kotlin / Jetpack Compose / Voice IME / SQLite WAL | [docs/android-implementation-plan.md](docs/android-implementation-plan.md) |
-| **Windows** | 規劃中 | 沿用 `shared-spec/` | 待規劃 |
+| **Windows（10 1903+ / 11, x64 & ARM64）** | 實作中 | 原生 C# / .NET 8 / WPF / WASAPI / SQLite WAL | [docs/windows-implementation-plan.md](docs/windows-implementation-plan.md) |
 
 ---
 
@@ -30,14 +30,16 @@ AI 語音輸入與書面整理工具（類 Typeless 體驗），以**零遺失�
 flowmingo/
 ├── docs/
 │   ├── implementation-plan.md          # macOS 實作計畫
-│   └── android-implementation-plan.md  # Android 實作計畫
+│   ├── android-implementation-plan.md  # Android 實作計畫
+│   └── windows-implementation-plan.md  # Windows 實作計畫
 ├── shared-spec/                        # 跨平台單一事實來源（macOS / Android / Windows 共用）
 │   ├── prompts/dictation-zh-tw-en.md   # System Prompt 與 Structured JSON Output 契約
 │   ├── schemas/recording.schema.json   # 錄音歷史紀錄 JSON Schema
 │   ├── schemas/dictionary.schema.json  # 個人字典 JSON Schema
 │   └── state-machine.md                # 零遺失狀態機、重試排程與互動契約
 ├── macos/                              # macOS 原生 SwiftPM 專案（FlowmingoCore / FlowmingoMacKit / FlowmingoMac / FlowmingoLiveE2E）
-└── android/                            # Android 原生 Gradle 專案（:core / :app）
+├── android/                            # Android 原生 Gradle 專案（:core / :app）
+└── windows/                            # Windows 原生 .NET 8 WPF 專案（Flowmingo.Core / Flowmingo.Win / Flowmingo.LiveE2E）
 ```
 
 ---

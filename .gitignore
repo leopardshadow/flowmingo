@@ -20,3 +20,12 @@ local.properties
 *.apk
 *.aab
 *.wav
+*.db
+*.db-wal
+*.db-shm
+windows/**/bin/
+windows/**/obj/
+windows/publish/
+*.user
+.vs/
+
