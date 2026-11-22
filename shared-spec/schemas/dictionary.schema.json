@@ -45,6 +45,11 @@
       "type": "string",
       "format": "date-time"
     },
+    "deletedAt": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "Optional UTC soft-delete tombstone timestamp for cross-platform dictionary sync. Null or omitted means active."
+    },
     "syncStatus": {
       "type": "string",
       "enum": ["localOnly", "pendingUpload", "synced"]
