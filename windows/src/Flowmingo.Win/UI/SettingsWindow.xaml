@@ -2,10 +2,10 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Flowmingo — 設定與個人字典"
-        Width="740"
-        Height="580"
-        MinWidth="640"
-        MinHeight="480"
+        Width="760"
+        Height="660"
+        MinWidth="660"
+        MinHeight="560"
         WindowStartupLocation="CenterScreen"
         Background="#F8FAFC">
   <TabControl Margin="12" Background="White">
@@ -139,7 +139,7 @@
     <!-- Tab 2: Personal Dictionary -->
     <TabItem Header="個人字典">
       <DockPanel Margin="14" LastChildFill="True">
-        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
           <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
             <Button Content="匯入 JSON"
                     Padding="10,4"
@@ -154,6 +154,91 @@
                      FontWeight="SemiBold"
                      VerticalAlignment="Center" />
         </DockPanel>
+
+        <!-- Private GitHub Gist Sync Card -->
+        <Border DockPanel.Dock="Top"
+                Background="#F8FAFC"
+                BorderBrush="#E2E8F0"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="10"
+                Margin="0,0,0,10">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="10" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <DockPanel Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="3" Margin="0,0,0,6">
+              <Button x:Name="SyncDictionaryNowButton"
+                      DockPanel.Dock="Right"
+                      Content="立即同步"
+                      Padding="12,3"
+                      Background="#EC4899"
+                      Foreground="White"
+                      FontWeight="SemiBold"
+                      BorderThickness="0"
+                      Click="OnSyncDictionaryNowClick" />
+              <TextBlock Text="GitHub Gist 跨平台同步（Private Secret Gist · flowmingo-dictionary.json）"
+                         FontSize="12"
+                         FontWeight="SemiBold"
+                         Foreground="#0F172A"
+                         VerticalAlignment="Center" />
+            </DockPanel>
+
+            <StackPanel Grid.Row="1" Grid.Column="0" Margin="0,0,0,6">
+              <TextBlock Text="GitHub Classic PAT（僅需勾選 gist 權限，DPAPI 加密儲存）"
+                         FontSize="11"
+                         Foreground="#475569" />
+              <DockPanel Margin="0,2,0,0">
+                <Button x:Name="SaveGistTokenButton"
+                        DockPanel.Dock="Right"
+                        Content="儲存"
+                        Padding="10,3"
+                        Margin="6,0,0,0"
+                        Click="OnSaveGistTokenClick" />
+                <PasswordBox x:Name="GistTokenPasswordBox"
+                             Padding="6,3"
+                             VerticalContentAlignment="Center" />
+              </DockPanel>
+            </StackPanel>
+
+            <StackPanel Grid.Row="1" Grid.Column="2" Margin="0,0,0,6">
+              <TextBlock Text="Gist ID（選填，留空將自動搜尋或建立私人 Gist）"
+                         FontSize="11"
+                         Foreground="#475569" />
+              <TextBox x:Name="GistIdTextBox"
+                       Padding="6,3"
+                       Margin="0,2,0,0"
+                       LostFocus="OnGistIdLostFocus" />
+            </StackPanel>
+
+            <CheckBox x:Name="GistAutoSyncCheckBox"
+                      Grid.Row="2"
+                      Grid.Column="0"
+                      Grid.ColumnSpan="3"
+                      Content="啟用每 5 分鐘自動批次同步（本機新增/編輯/刪除將自動合併為單次推送）"
+                      IsChecked="True"
+                      FontSize="11"
+                      Margin="0,0,0,4"
+                      Click="OnGistAutoSyncToggled" />
+
+            <TextBlock x:Name="GistSyncStatusText"
+                       Grid.Row="3"
+                       Grid.Column="0"
+                       Grid.ColumnSpan="3"
+                       FontSize="11"
+                       Foreground="#475569"
+                       TextWrapping="Wrap" />
+          </Grid>
+        </Border>
 
         <!-- Editor Form -->
         <Border DockPanel.Dock="Bottom"

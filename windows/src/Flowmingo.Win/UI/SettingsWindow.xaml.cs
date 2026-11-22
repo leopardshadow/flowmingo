@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
@@ -9,6 +10,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using Flowmingo.Core.Models;
 using Flowmingo.Core.Provider;
+using Flowmingo.Core.Sync;
 using Flowmingo.WinKit.App;
 using Flowmingo.WinKit.Audio;
 using Flowmingo.WinKit.Settings;
@@ -23,6 +25,7 @@ public partial class SettingsWindow : Window
     private readonly Func<bool> _isHotkeyActiveProvider;
     private readonly ObservableCollection<DictionaryRowItem> _dictionaryItems = [];
     private Guid? _editingDictionaryId;
+    private bool _loadingState;
 
     public SettingsWindow(
         FlowmingoAppController controller,
@@ -35,7 +38,9 @@ public partial class SettingsWindow : Window
         _isHotkeyActiveProvider = isHotkeyActiveProvider ?? throw new ArgumentNullException(nameof(isHotkeyActiveProvider));
 
         DictionaryListBox.ItemsSource = _dictionaryItems;
+        _controller.PropertyChanged += OnControllerPropertyChanged;
         Loaded += OnWindowLoaded;
+        Closed += (_, _) => _controller.PropertyChanged -= OnControllerPropertyChanged;
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Initial settings load failure should not crash the window.")]
@@ -53,35 +58,101 @@ public partial class SettingsWindow : Window
 
     private async Task LoadInitialStateAsync()
     {
-        string? existingKey = await _controller.GetApiKeyAsync();
-        if (!string.IsNullOrWhiteSpace(existingKey))
+        _loadingState = true;
+        try
         {
-            ApiKeyPasswordBox.Password = existingKey;
-            ConnectionStatusText.Text = "已從 Windows DPAPI 安全載入本機 API Key。";
+            string? existingKey = await _controller.GetApiKeyAsync();
+            if (!string.IsNullOrWhiteSpace(existingKey))
+            {
+                ApiKeyPasswordBox.Password = existingKey;
+                ConnectionStatusText.Text = "已從 Windows DPAPI 安全載入本機 API Key。";
+            }
+            else
+            {
+                ConnectionStatusText.Text = "尚未設定 Gemini API Key。";
+            }
+
+            string? existingGistToken = await _controller.GetGistTokenAsync();
+            if (!string.IsNullOrWhiteSpace(existingGistToken))
+            {
+                GistTokenPasswordBox.Password = existingGistToken;
+            }
+
+            ModelComboBox.ItemsSource = GeminiModelPresets.All;
+            ModelComboBox.Text = _controller.Settings.Model;
+
+            AppSettings settings = _controller.Settings;
+            TriggerRightAltRadio.IsChecked = settings.TriggerKey == TriggerKeyPreset.RightAlt;
+            TriggerRightCtrlRadio.IsChecked = settings.TriggerKey == TriggerKeyPreset.RightCtrl;
+            TriggerCustomRadio.IsChecked = settings.TriggerKey == TriggerKeyPreset.Custom;
+            CustomVkTextBox.Text = string.Create(CultureInfo.InvariantCulture, $"0x{settings.CustomTriggerVkCode:X2}");
+            CustomVkTextBox.IsEnabled = settings.TriggerKey == TriggerKeyPreset.Custom;
+
+            LaunchAtStartupCheckBox.IsChecked = settings.LaunchAtStartup;
+            RestoreClipboardCheckBox.IsChecked = settings.RestoreClipboardAfterPaste;
+            DisableThinkingCheckBox.IsChecked = settings.DisableThinking;
+
+            GistIdTextBox.Text = settings.GistId ?? string.Empty;
+            GistAutoSyncCheckBox.IsChecked = settings.GistSyncEnabled;
+
+            RefreshMicrophonesUi();
+            await _controller.RefreshDictionaryAsync();
+            RefreshDictionaryList();
+            RefreshGistSyncUi();
+            RefreshDiagnosticsUi();
         }
-        else
+        finally
         {
-            ConnectionStatusText.Text = "尚未設定 Gemini API Key。";
+            _loadingState = false;
+        }
+    }
+
+    private void OnControllerPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(FlowmingoAppController.DictionaryEntries)
+            or nameof(FlowmingoAppController.IsDictionarySyncing)
+            or nameof(FlowmingoAppController.DictionarySyncStatus)
+            or nameof(FlowmingoAppController.LastDictionarySyncAt)
+            or nameof(FlowmingoAppController.HasGistToken)
+            or nameof(FlowmingoAppController.Settings))
+        {
+            _ = Dispatcher.InvokeAsync(() =>
+            {
+                if (e.PropertyName == nameof(FlowmingoAppController.DictionaryEntries))
+                {
+                    RefreshDictionaryList();
+                }
+
+                RefreshGistSyncUi();
+            });
+        }
+    }
+
+    private void RefreshGistSyncUi()
+    {
+        SyncDictionaryNowButton.IsEnabled = !_controller.IsDictionarySyncing;
+        SyncDictionaryNowButton.Content = _controller.IsDictionarySyncing ? "同步中..." : "立即同步";
+
+        if (!GistIdTextBox.IsFocused)
+        {
+            string expectedId = _controller.Settings.GistId ?? string.Empty;
+            if (!string.Equals(GistIdTextBox.Text, expectedId, StringComparison.Ordinal))
+            {
+                GistIdTextBox.Text = expectedId;
+            }
         }
 
-        ModelComboBox.ItemsSource = GeminiModelPresets.All;
-        ModelComboBox.Text = _controller.Settings.Model;
+        string statusPart = !string.IsNullOrWhiteSpace(_controller.DictionarySyncStatus)
+            ? _controller.DictionarySyncStatus
+            : _controller.HasGistToken
+                ? "已就緒（每 5 分鐘自動批次同步，或點擊「立即同步」）"
+                : "尚未設定 GitHub Token（僅本機 SQLite 儲存，設定後即可與 macOS / Android 同步）";
 
-        AppSettings settings = _controller.Settings;
-        TriggerRightAltRadio.IsChecked = settings.TriggerKey == TriggerKeyPreset.RightAlt;
-        TriggerRightCtrlRadio.IsChecked = settings.TriggerKey == TriggerKeyPreset.RightCtrl;
-        TriggerCustomRadio.IsChecked = settings.TriggerKey == TriggerKeyPreset.Custom;
-        CustomVkTextBox.Text = string.Create(CultureInfo.InvariantCulture, $"0x{settings.CustomTriggerVkCode:X2}");
-        CustomVkTextBox.IsEnabled = settings.TriggerKey == TriggerKeyPreset.Custom;
+        string timePart = _controller.LastDictionarySyncAt.HasValue
+            ? $" · 最後同步：{_controller.LastDictionarySyncAt.Value.ToLocalTime():yyyy-MM-dd HH:mm:ss}"
+            : string.Empty;
 
-        LaunchAtStartupCheckBox.IsChecked = settings.LaunchAtStartup;
-        RestoreClipboardCheckBox.IsChecked = settings.RestoreClipboardAfterPaste;
-        DisableThinkingCheckBox.IsChecked = settings.DisableThinking;
-
-        RefreshMicrophonesUi();
-        await _controller.RefreshDictionaryAsync();
-        RefreshDictionaryList();
-        RefreshDiagnosticsUi();
+        GistSyncStatusText.Text = statusPart + timePart;
     }
 
     private void RefreshMicrophonesUi()
@@ -392,6 +463,109 @@ public partial class SettingsWindow : Window
         catch (Exception ex)
         {
             DictStatusText.Text = $"匯入失敗：{ex.Message}";
+        }
+    }
+
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Gist token save reports errors cleanly to status text.")]
+    private async void OnSaveGistTokenClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await _controller.SaveGistTokenAsync(GistTokenPasswordBox.Password);
+            RefreshGistSyncUi();
+        }
+        catch (Exception ex)
+        {
+            GistSyncStatusText.Text = $"儲存 GitHub Token 失敗：{ex.Message}";
+        }
+    }
+
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Gist ID update reports errors cleanly to status text.")]
+    private async void OnGistIdLostFocus(object sender, RoutedEventArgs e)
+    {
+        if (_loadingState)
+        {
+            return;
+        }
+
+        string? normalized = string.IsNullOrWhiteSpace(GistIdTextBox.Text) ? null : GistIdTextBox.Text.Trim();
+        if (string.Equals(_controller.Settings.GistId, normalized, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        try
+        {
+            await _controller.UpdateSettingsAsync(_controller.Settings with { GistId = normalized });
+            RefreshGistSyncUi();
+        }
+        catch (Exception ex)
+        {
+            GistSyncStatusText.Text = $"更新 Gist ID 失敗：{ex.Message}";
+        }
+    }
+
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Auto-sync toggle reports errors cleanly to status text.")]
+    private async void OnGistAutoSyncToggled(object sender, RoutedEventArgs e)
+    {
+        if (_loadingState)
+        {
+            return;
+        }
+
+        try
+        {
+            bool enabled = GistAutoSyncCheckBox.IsChecked == true;
+            await _controller.UpdateSettingsAsync(_controller.Settings with { GistSyncEnabled = enabled });
+            RefreshGistSyncUi();
+        }
+        catch (Exception ex)
+        {
+            GistSyncStatusText.Text = $"更新自動同步設定失敗：{ex.Message}";
+        }
+    }
+
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Manual Sync Now handler isolates and surfaces any sync failure in status text.")]
+    private async void OnSyncDictionaryNowClick(object sender, RoutedEventArgs e)
+    {
+        SyncDictionaryNowButton.IsEnabled = false;
+        try
+        {
+            string? enteredToken = GistTokenPasswordBox.Password;
+            string? storedToken = await _controller.GetGistTokenAsync();
+            if (!string.IsNullOrWhiteSpace(enteredToken)
+                && !string.Equals(enteredToken.Trim(), storedToken, StringComparison.Ordinal))
+            {
+                await _controller.SaveGistTokenAsync(enteredToken);
+            }
+
+            string? normalizedGistId = string.IsNullOrWhiteSpace(GistIdTextBox.Text) ? null : GistIdTextBox.Text.Trim();
+            bool autoSyncEnabled = GistAutoSyncCheckBox.IsChecked == true;
+            if (!string.Equals(_controller.Settings.GistId, normalizedGistId, StringComparison.Ordinal)
+                || _controller.Settings.GistSyncEnabled != autoSyncEnabled)
+            {
+                await _controller.UpdateSettingsAsync(_controller.Settings with
+                {
+                    GistId = normalizedGistId,
+                    GistSyncEnabled = autoSyncEnabled,
+                });
+            }
+
+            DictionarySyncResult? result = await _controller.SyncDictionaryNowAsync(manual: true);
+            RefreshDictionaryList();
+            RefreshGistSyncUi();
+            if (result is not null)
+            {
+                DictStatusText.Text = $"同步完成（目前共 {result.ActiveEntryCount} 筆啟用/有效詞條）。";
+            }
+        }
+        catch (Exception ex)
+        {
+            GistSyncStatusText.Text = $"同步發生錯誤：{ex.Message}";
+        }
+        finally
+        {
+            SyncDictionaryNowButton.IsEnabled = !_controller.IsDictionarySyncing;
         }
     }
 

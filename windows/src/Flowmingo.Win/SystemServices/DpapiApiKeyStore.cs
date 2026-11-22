@@ -31,3 +31,13 @@ public static class DpapiApiKeyStoreFactory
         return new ProtectedFileApiKeyStore(keyFilePath, new DpapiDataProtector());
     }
 }
+
+public static class DpapiGistTokenStoreFactory
+{
+    public static ProtectedFileGistTokenStore Create(string appDataDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(appDataDirectory);
+        string tokenFilePath = Path.Combine(appDataDirectory, "github-gist-token.dpapi");
+        return new ProtectedFileGistTokenStore(tokenFilePath, new DpapiDataProtector());
+    }
+}

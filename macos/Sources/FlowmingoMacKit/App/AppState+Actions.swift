@@ -19,6 +19,9 @@ extension AppState {
         }
         await refreshRecords()
         await refreshDictionary()
+        Task { [weak self] in
+            await self?.runStartupDictionarySyncIfNeeded()
+        }
     }
 
     public func refreshRecords() async {
@@ -216,6 +219,8 @@ extension AppState {
             }
             var updated = entry
             updated.updatedAt = Date()
+            updated.deletedAt = nil
+            updated.syncStatus = .pendingUpload
             do {
                 try await vault.upsertDictionaryEntry(updated)
                 await self.refreshDictionary()
@@ -240,41 +245,29 @@ extension AppState {
     }
 
     public func exportDictionaryJSON() throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        return try encoder.encode(dictionaryEntries)
+        let activeEntries = dictionaryEntries.filter { $0.deletedAt == nil }
+        let jsonString = try DictionarySyncCodec.encodeEntries(activeEntries)
+        return Data(jsonString.utf8)
     }
 
     public func importDictionaryJSON(from data: Data) async throws -> Int {
         guard let vault else {
             return 0
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .custom { dateDecoder in
-            let container = try dateDecoder.singleValueContainer()
-            let raw = try container.decode(String.self)
-            let fractionalFormatter = ISO8601DateFormatter()
-            fractionalFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let date = fractionalFormatter.date(from: raw) {
-                return date
-            }
-            let standardFormatter = ISO8601DateFormatter()
-            standardFormatter.formatOptions = [.withInternetDateTime]
-            if let date = standardFormatter.date(from: raw) {
-                return date
-            }
-            throw DecodingError.dataCorruptedError(
-                in: container,
-                debugDescription: "Invalid ISO8601 date string: \(raw)"
-            )
+        let entries = try DictionarySyncCodec.decodeEntries(from: data)
+        let activeEntries = entries.filter {
+            $0.deletedAt == nil && !$0.term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        let entries = try decoder.decode([DictionaryEntry].self, from: data)
-        for entry in entries {
+        let now = Date()
+        for var entry in activeEntries {
+            entry.term = entry.term.trimmingCharacters(in: .whitespacesAndNewlines)
+            entry.updatedAt = now
+            entry.deletedAt = nil
+            entry.syncStatus = .pendingUpload
             try await vault.upsertDictionaryEntry(entry)
         }
         await refreshDictionary()
-        return entries.count
+        return activeEntries.count
     }
 
     public static func computeStorageSummary(for records: [RecordingRecord]) -> StorageSummary {

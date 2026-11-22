@@ -167,7 +167,8 @@ enum SQLiteRowMapper {
         let enabled = sqlite3_column_int64(stmt, 4) != 0
         let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 5))
         let updatedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 6))
-        let syncStatus = SyncStatus(rawValue: SQLiteBinder.stringColumn(stmt, index: 7)) ?? .localOnly
+        let deletedAt = SQLiteBinder.optionalDateColumn(stmt, index: 7)
+        let syncStatus = SyncStatus(rawValue: SQLiteBinder.stringColumn(stmt, index: 8)) ?? .localOnly
 
         return DictionaryEntry(
             id: id,
@@ -177,6 +178,7 @@ enum SQLiteRowMapper {
             enabled: enabled,
             createdAt: createdAt,
             updatedAt: updatedAt,
+            deletedAt: deletedAt,
             syncStatus: syncStatus
         )
     }
@@ -223,8 +225,38 @@ enum SQLiteSchema {
             enabled INTEGER NOT NULL DEFAULT 1,
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL,
+            deleted_at REAL,
             sync_status TEXT NOT NULL DEFAULT 'localOnly'
         );
         """
     ]
+
+    static func migrateDatabase(_ db: OpaquePointer) throws {
+        if try !hasColumn(db, table: "dictionary_entries", column: "deleted_at") {
+            let alterSQL = "ALTER TABLE dictionary_entries ADD COLUMN deleted_at REAL;"
+            var errorPointer: UnsafeMutablePointer<CChar>?
+            let result = sqlite3_exec(db, alterSQL, nil, nil, &errorPointer)
+            if result != SQLITE_OK {
+                let message = errorPointer.map { String(cString: $0) } ?? "SQLite migration failed"
+                sqlite3_free(errorPointer)
+                throw VaultError.statementFailed(message)
+            }
+        }
+    }
+
+    private static func hasColumn(_ db: OpaquePointer, table: String, column: String) throws -> Bool {
+        let sql = "PRAGMA table_info(\(table));"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw VaultError.statementFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if SQLiteBinder.stringColumn(stmt, index: 1).lowercased() == column.lowercased() {
+                return true
+            }
+        }
+        return false
+    }
 }

@@ -5,6 +5,7 @@ using Flowmingo.Core.Coordinator;
 using Flowmingo.Core.Models;
 using Flowmingo.Core.Provider;
 using Flowmingo.Core.Retry;
+using Flowmingo.Core.Sync;
 
 namespace Flowmingo.WinKit.Settings;
 
@@ -24,6 +25,11 @@ public sealed record AppSettings
     public bool LaunchAtStartup { get; init; }
     public bool DisableThinking { get; init; } = true;
     public bool RestoreClipboardAfterPaste { get; init; } = true;
+    public bool GistSyncEnabled { get; init; } = true;
+    public string? GistId { get; init; }
+    public string? GistLastETag { get; init; }
+    public DateTimeOffset? GistLastSyncedAtUtc { get; init; }
+    public int GistSyncIntervalSeconds { get; init; } = 300;
 
     public HotkeyTriggerKey ResolveHotkeyTriggerKey() => TriggerKey switch
     {
@@ -78,8 +84,19 @@ public sealed class JsonAppSettingsStore : IAppSettingsStore
             string normalizedModel = string.IsNullOrWhiteSpace(deserialized.Model)
                 ? GeminiModelPresets.DefaultModel
                 : deserialized.Model.Trim();
+            string? normalizedGistId = string.IsNullOrWhiteSpace(deserialized.GistId)
+                ? null
+                : deserialized.GistId.Trim();
+            int normalizedInterval = deserialized.GistSyncIntervalSeconds > 0
+                ? deserialized.GistSyncIntervalSeconds
+                : 300;
 
-            return deserialized with { Model = normalizedModel };
+            return deserialized with
+            {
+                Model = normalizedModel,
+                GistId = normalizedGistId,
+                GistSyncIntervalSeconds = normalizedInterval,
+            };
         }
         catch (JsonException)
         {
@@ -227,6 +244,37 @@ public sealed class ProtectedFileApiKeyStore : IApiKeyStore
         string? value = await GetApiKeyAsync(cancellationToken);
         return !string.IsNullOrWhiteSpace(value);
     }
+}
+
+public interface IGistTokenStore : IGistTokenProvider
+{
+    Task SaveGistTokenAsync(string token, CancellationToken cancellationToken = default);
+    Task DeleteGistTokenAsync(CancellationToken cancellationToken = default);
+    Task<bool> HasGistTokenAsync(CancellationToken cancellationToken = default);
+}
+
+public sealed class ProtectedFileGistTokenStore : IGistTokenStore
+{
+    private readonly ProtectedFileApiKeyStore _inner;
+
+    public ProtectedFileGistTokenStore(string filePath, IDataProtector protector)
+    {
+        _inner = new ProtectedFileApiKeyStore(filePath, protector);
+    }
+
+    public string FilePath => _inner.FilePath;
+
+    public Task<string?> GetGistTokenAsync(CancellationToken cancellationToken = default) =>
+        _inner.GetApiKeyAsync(cancellationToken);
+
+    public Task SaveGistTokenAsync(string token, CancellationToken cancellationToken = default) =>
+        _inner.SaveApiKeyAsync(token, cancellationToken);
+
+    public Task DeleteGistTokenAsync(CancellationToken cancellationToken = default) =>
+        _inner.DeleteApiKeyAsync(cancellationToken);
+
+    public Task<bool> HasGistTokenAsync(CancellationToken cancellationToken = default) =>
+        _inner.HasApiKeyAsync(cancellationToken);
 }
 
 public interface IStartupRegistrationService

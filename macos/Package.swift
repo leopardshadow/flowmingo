@@ -24,7 +24,7 @@ var packageTargets: [Target] = [
     ),
     .testTarget(
         name: "FlowmingoCoreTests",
-        dependencies: ["FlowmingoCore"],
+        dependencies: ["FlowmingoCore", "CSQLite"],
         path: "Tests/FlowmingoCoreTests"
     )
 ]

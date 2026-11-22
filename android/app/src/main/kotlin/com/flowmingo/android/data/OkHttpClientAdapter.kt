@@ -90,7 +90,17 @@ public class OkHttpClientAdapter(
                             val responseData =
                                 response.use { resp ->
                                     val bytes = resp.body?.bytes() ?: ByteArray(0)
-                                    HttpResponseData(statusCode = resp.code, body = bytes)
+                                    val responseHeaders =
+                                        buildMap<String, String> {
+                                            for (i in 0 until resp.headers.size) {
+                                                put(resp.headers.name(i), resp.headers.value(i))
+                                            }
+                                        }
+                                    HttpResponseData(
+                                        statusCode = resp.code,
+                                        body = bytes,
+                                        headers = responseHeaders,
+                                    )
                                 }
                             if (continuation.isActive) {
                                 continuation.resume(responseData)

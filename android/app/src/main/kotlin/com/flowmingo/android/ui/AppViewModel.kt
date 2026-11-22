@@ -16,6 +16,7 @@ import com.flowmingo.core.model.DictionaryEntry
 import com.flowmingo.core.model.HUDState
 import com.flowmingo.core.model.RecordingRecord
 import com.flowmingo.core.model.RecordingStatus
+import com.flowmingo.core.model.SyncStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,9 +24,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.time.Instant
+import java.util.Locale
 import java.util.UUID
 
 public enum class HistoryFilter(
@@ -50,6 +53,13 @@ public data class FlowmingoUiState(
     val selectedFilter: HistoryFilter = HistoryFilter.ALL,
     val playingRecordId: String? = null,
     val dictionaryEntries: List<DictionaryEntry> = emptyList(),
+    val hasGistToken: Boolean = false,
+    val gistId: String = "",
+    val gistAutoSyncEnabled: Boolean = true,
+    val isDictionarySyncing: Boolean = false,
+    val dictionarySyncStatusMessage: String? = null,
+    val dictionarySyncSucceeded: Boolean? = null,
+    val dictionaryLastSyncedAt: Instant? = null,
     val storageSummary: StorageSummary = StorageSummary(0, 0, 0L),
     val selectedModel: String = "gemini-3.5-flash-lite",
     val hasApiKey: Boolean = false,
@@ -63,16 +73,22 @@ public data class FlowmingoUiState(
 /**
  * Shared Compose [AndroidViewModel] exposing reactive [FlowmingoUiState] backed by [FlowmingoAppContainer].
  */
-public class AppViewModel(
+public class AppViewModel internal constructor(
     application: Application,
+    private val container: FlowmingoAppContainer,
 ) : AndroidViewModel(application) {
-    private val container: FlowmingoAppContainer =
-        (application as FlowmingoApplication).container
+    public constructor(application: Application) : this(
+        application = application,
+        container = (application as FlowmingoApplication).container,
+    )
 
+    @OptIn(ExperimentalSerializationApi::class)
     private val json: Json =
         Json {
             ignoreUnknownKeys = true
             prettyPrint = true
+            encodeDefaults = true
+            explicitNulls = false
         }
 
     private val mutableUiState: MutableStateFlow<FlowmingoUiState> =
@@ -80,6 +96,13 @@ public class AppViewModel(
             FlowmingoUiState(
                 selectedModel = container.preferences.selectedModel,
                 hasApiKey = container.apiKeyStore.hasApiKey(),
+                hasGistToken = container.dictionarySyncStatus.value.hasToken,
+                gistId = container.dictionarySyncStatus.value.gistId,
+                gistAutoSyncEnabled = container.dictionarySyncStatus.value.autoSyncEnabled,
+                isDictionarySyncing = container.dictionarySyncStatus.value.isSyncing,
+                dictionarySyncStatusMessage = container.dictionarySyncStatus.value.statusMessage,
+                dictionarySyncSucceeded = container.dictionarySyncStatus.value.succeeded,
+                dictionaryLastSyncedAt = container.dictionarySyncStatus.value.lastSyncedAt,
                 selectedInputDeviceId = container.preferences.selectedAudioInputDeviceId,
                 activeMicName = container.activeMicName.value,
                 inputDevices = container.listInputDevices(),
@@ -136,6 +159,26 @@ public class AppViewModel(
         viewModelScope.launch {
             container.recordingsRevision.collect {
                 refreshRecordingsAndStorage()
+            }
+        }
+        viewModelScope.launch {
+            container.dictionaryRevision.collect {
+                refreshDictionary()
+            }
+        }
+        viewModelScope.launch {
+            container.dictionarySyncStatus.collect { syncStatus ->
+                mutableUiState.update {
+                    it.copy(
+                        hasGistToken = syncStatus.hasToken,
+                        gistId = syncStatus.gistId,
+                        gistAutoSyncEnabled = syncStatus.autoSyncEnabled,
+                        isDictionarySyncing = syncStatus.isSyncing,
+                        dictionarySyncStatusMessage = syncStatus.statusMessage,
+                        dictionarySyncSucceeded = syncStatus.succeeded,
+                        dictionaryLastSyncedAt = syncStatus.lastSyncedAt,
+                    )
+                }
             }
         }
     }
@@ -220,6 +263,7 @@ public class AppViewModel(
         val cleanedNote = note?.trim()?.takeIf { it.isNotEmpty() }
         val now = Instant.now()
 
+        // Local-only SQLite write marked PENDING_UPLOAD; never triggers an immediate Gist API call.
         viewModelScope.launch {
             val existing = existingId?.let { container.vault.fetchDictionaryEntry(it) }
             val entry =
@@ -231,6 +275,8 @@ public class AppViewModel(
                     enabled = enabled,
                     createdAt = existing?.createdAt ?: now,
                     updatedAt = now,
+                    deletedAt = null,
+                    syncStatus = SyncStatus.PENDING_UPLOAD,
                 )
             container.vault.upsertDictionaryEntry(entry)
             refreshDictionary()
@@ -240,7 +286,12 @@ public class AppViewModel(
     public fun toggleDictionaryEntryEnabled(entry: DictionaryEntry) {
         viewModelScope.launch {
             container.vault.upsertDictionaryEntry(
-                entry.copy(enabled = !entry.enabled, updatedAt = Instant.now()),
+                entry.copy(
+                    enabled = !entry.enabled,
+                    updatedAt = Instant.now(),
+                    deletedAt = null,
+                    syncStatus = SyncStatus.PENDING_UPLOAD,
+                ),
             )
             refreshDictionary()
         }
@@ -253,19 +304,24 @@ public class AppViewModel(
         }
     }
 
-    public fun exportDictionaryJson(): String = json.encodeToString(mutableUiState.value.dictionaryEntries)
+    public fun exportDictionaryJson(): String =
+        json.encodeToString(mutableUiState.value.dictionaryEntries.filter { it.deletedAt == null })
 
     public fun importDictionaryJson(rawJson: String): Result<Int> =
         try {
             val entries = json.decodeFromString<List<DictionaryEntry>>(rawJson.trim())
-            val validEntries = entries.filter { it.term.isNotBlank() }
+            val validEntries = entries.filter { it.term.isNotBlank() && it.deletedAt == null }
             viewModelScope.launch {
+                val now = Instant.now()
                 for (entry in validEntries) {
                     container.vault.upsertDictionaryEntry(
                         entry.copy(
+                            id = entry.id.trim().lowercase(Locale.ROOT),
                             term = entry.term.trim(),
                             hints = entry.hints.map { it.trim() }.filter { it.isNotEmpty() },
-                            updatedAt = Instant.now(),
+                            updatedAt = now,
+                            deletedAt = null,
+                            syncStatus = SyncStatus.PENDING_UPLOAD,
                         ),
                     )
                 }
@@ -275,6 +331,85 @@ public class AppViewModel(
         } catch (e: Exception) {
             Result.failure(e)
         }
+
+    public fun saveGistToken(token: String) {
+        viewModelScope.launch {
+            val result =
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        container.gistTokenStore.saveToken(token)
+                        container.gistTokenStore.hasToken()
+                    }
+                }
+            result.fold(
+                onSuccess = { stored ->
+                    container.refreshDictionarySyncMetadata(
+                        hasTokenOverride = stored,
+                        statusMessage = if (stored) "已安全儲存 GitHub Token（Android Keystore 加密）" else "已清除 GitHub Token",
+                        succeeded = if (stored) true else null,
+                    )
+                },
+                onFailure = { error ->
+                    val msg = "無法加密儲存 GitHub Token：${error.message ?: "Android Keystore 錯誤"}"
+                    container.reportStatusMessage(msg)
+                    container.refreshDictionarySyncMetadata(
+                        statusMessage = msg,
+                        succeeded = false,
+                    )
+                },
+            )
+        }
+    }
+
+    public fun clearGistToken() {
+        viewModelScope.launch {
+            val result =
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        container.gistTokenStore.clearToken()
+                    }
+                }
+            result.fold(
+                onSuccess = {
+                    container.refreshDictionarySyncMetadata(
+                        hasTokenOverride = false,
+                        statusMessage = "已清除 GitHub Token",
+                        succeeded = null,
+                    )
+                },
+                onFailure = { error ->
+                    val msg = "無法清除 GitHub Token：${error.message ?: "儲存空間錯誤"}"
+                    container.reportStatusMessage(msg)
+                    container.refreshDictionarySyncMetadata(
+                        statusMessage = msg,
+                        succeeded = false,
+                    )
+                },
+            )
+        }
+    }
+
+    public fun updateGistId(gistId: String) {
+        container.updateGistId(gistId)
+    }
+
+    public fun setGistAutoSyncEnabled(enabled: Boolean) {
+        container.setGistAutoSyncEnabled(enabled)
+    }
+
+    public fun syncDictionaryNow() {
+        viewModelScope.launch {
+            container.syncDictionaryNow()
+            refreshDictionary()
+        }
+    }
+
+    public fun runScheduledDictionarySyncTick() {
+        viewModelScope.launch {
+            container.runScheduledDictionarySyncTick()
+            refreshDictionary()
+        }
+    }
 
     public fun saveApiKey(apiKey: String) {
         viewModelScope.launch {

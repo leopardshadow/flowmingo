@@ -22,7 +22,10 @@ public object InstantIsoSerializer : KSerializer<Instant> {
         encoder.encodeString(value.toString())
     }
 
-    override fun deserialize(decoder: Decoder): Instant = Instant.parse(decoder.decodeString())
+    override fun deserialize(decoder: Decoder): Instant =
+        java.time.OffsetDateTime
+            .parse(decoder.decodeString())
+            .toInstant()
 }
 
 @Serializable
@@ -217,6 +220,8 @@ public data class DictionaryEntry(
     val createdAt: Instant = Instant.now(),
     @Serializable(with = InstantIsoSerializer::class)
     val updatedAt: Instant = Instant.now(),
+    @Serializable(with = InstantIsoSerializer::class)
+    val deletedAt: Instant? = null,
     val syncStatus: SyncStatus = SyncStatus.LOCAL_ONLY,
 )
 

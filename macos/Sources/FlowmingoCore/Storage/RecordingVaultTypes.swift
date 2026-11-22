@@ -55,5 +55,7 @@ public protocol RecordingVaulting: Sendable {
     func upsertDictionaryEntry(_ entry: DictionaryEntry) async throws
     func fetchDictionaryEntry(id: UUID) async throws -> DictionaryEntry?
     func fetchDictionaryEntries(enabledOnly: Bool) async throws -> [DictionaryEntry]
+    func fetchAllDictionaryEntriesIncludingDeleted() async throws -> [DictionaryEntry]
+    func hasPendingDictionarySync() async throws -> Bool
     func deleteDictionaryEntry(id: UUID) async throws
 }

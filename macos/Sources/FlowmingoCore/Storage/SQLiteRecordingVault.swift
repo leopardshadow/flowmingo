@@ -264,67 +264,24 @@ public actor SQLiteRecordingVault: RecordingVaulting {
             orphanRecordingIds: orphanIds
         )
     }
+}
 
-    public func upsertDictionaryEntry(_ entry: DictionaryEntry) throws {
-        let sql = """
-            INSERT INTO dictionary_entries (
-                id, term, hints, note, enabled, created_at, updated_at, sync_status
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-            ON CONFLICT(id) DO UPDATE SET
-                term = excluded.term,
-                hints = excluded.hints,
-                note = excluded.note,
-                enabled = excluded.enabled,
-                updated_at = excluded.updated_at,
-                sync_status = excluded.sync_status;
-            """
-        try withStatement(sql) { stmt in
-            SQLiteBinder.bindText(stmt, index: 1, value: entry.id.uuidString)
-            SQLiteBinder.bindText(stmt, index: 2, value: entry.term)
-            SQLiteBinder.bindText(stmt, index: 3, value: SQLiteBinder.encodeStringArray(entry.hints))
-            SQLiteBinder.bindOptionalText(stmt, index: 4, value: entry.note)
-            sqlite3_bind_int64(stmt, 5, entry.enabled ? 1 : 0)
-            sqlite3_bind_double(stmt, 6, entry.createdAt.timeIntervalSince1970)
-            sqlite3_bind_double(stmt, 7, entry.updatedAt.timeIntervalSince1970)
-            SQLiteBinder.bindText(stmt, index: 8, value: entry.syncStatus.rawValue)
-            try stepDone(stmt)
+extension SQLiteRecordingVault {
+    func withStatement<T>(_ sql: String, _ body: (OpaquePointer?) throws -> T) throws -> T {
+        let db = connection.pointer
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw VaultError.statementFailed(String(cString: sqlite3_errmsg(db)))
         }
+        defer { sqlite3_finalize(stmt) }
+        return try body(stmt)
     }
 
-    public func fetchDictionaryEntry(id: UUID) throws -> DictionaryEntry? {
-        let sql = """
-            SELECT id, term, hints, note, enabled, created_at, updated_at, sync_status
-            FROM dictionary_entries WHERE id = ?1 LIMIT 1;
-            """
-        return try withStatement(sql) { stmt in
-            SQLiteBinder.bindText(stmt, index: 1, value: id.uuidString)
-            guard sqlite3_step(stmt) == SQLITE_ROW else {
-                return nil
-            }
-            return SQLiteRowMapper.decodeDictionaryEntry(from: stmt)
-        }
-    }
-
-    public func fetchDictionaryEntries(enabledOnly: Bool = false) throws -> [DictionaryEntry] {
-        var sql = "SELECT id, term, hints, note, enabled, created_at, updated_at, sync_status FROM dictionary_entries"
-        if enabledOnly {
-            sql += " WHERE enabled = 1"
-        }
-        sql += " ORDER BY created_at ASC;"
-
-        return try withStatement(sql) { stmt in
-            var entries: [DictionaryEntry] = []
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                entries.append(SQLiteRowMapper.decodeDictionaryEntry(from: stmt))
-            }
-            return entries
-        }
-    }
-
-    public func deleteDictionaryEntry(id: UUID) throws {
-        try withStatement("DELETE FROM dictionary_entries WHERE id = ?1;") { stmt in
-            SQLiteBinder.bindText(stmt, index: 1, value: id.uuidString)
-            try stepDone(stmt)
+    func stepDone(_ stmt: OpaquePointer?) throws {
+        let db = connection.pointer
+        let code = sqlite3_step(stmt)
+        guard code == SQLITE_DONE else {
+            throw VaultError.statementFailed(String(cString: sqlite3_errmsg(db)))
         }
     }
 }
@@ -340,6 +297,7 @@ private extension SQLiteRecordingVault {
                 throw VaultError.statementFailed(message)
             }
         }
+        try SQLiteSchema.migrateDatabase(db)
     }
 
     func fetchStuckRecords() throws -> [RecordingRecord] {
@@ -435,24 +393,6 @@ private extension SQLiteRecordingVault {
                 }
             }
             return ids
-        }
-    }
-
-    func withStatement<T>(_ sql: String, _ body: (OpaquePointer?) throws -> T) throws -> T {
-        let db = connection.pointer
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            throw VaultError.statementFailed(String(cString: sqlite3_errmsg(db)))
-        }
-        defer { sqlite3_finalize(stmt) }
-        return try body(stmt)
-    }
-
-    func stepDone(_ stmt: OpaquePointer?) throws {
-        let db = connection.pointer
-        let code = sqlite3_step(stmt)
-        guard code == SQLITE_DONE else {
-            throw VaultError.statementFailed(String(cString: sqlite3_errmsg(db)))
         }
     }
 

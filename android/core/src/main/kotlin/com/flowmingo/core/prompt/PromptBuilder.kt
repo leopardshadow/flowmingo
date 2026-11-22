@@ -12,7 +12,7 @@ public class PromptBuilder {
     public fun formatPersonalDictionary(entries: List<DictionaryEntry>): String {
         val lines =
             entries.mapNotNull { entry ->
-                if (!entry.enabled) {
+                if (!entry.enabled || entry.deletedAt != null) {
                     return@mapNotNull null
                 }
                 val term = entry.term.trim()

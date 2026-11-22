@@ -258,6 +258,13 @@ private fun FlowmingoAppRoot(viewModel: AppViewModel = viewModel()) {
                 MainTab.DICTIONARY ->
                     DictionaryScreen(
                         entries = uiState.dictionaryEntries,
+                        hasGistToken = uiState.hasGistToken,
+                        gistId = uiState.gistId,
+                        gistAutoSyncEnabled = uiState.gistAutoSyncEnabled,
+                        isDictionarySyncing = uiState.isDictionarySyncing,
+                        dictionarySyncStatusMessage = uiState.dictionarySyncStatusMessage,
+                        dictionarySyncSucceeded = uiState.dictionarySyncSucceeded,
+                        dictionaryLastSyncedAt = uiState.dictionaryLastSyncedAt,
                         onSaveEntry = viewModel::saveDictionaryEntry,
                         onToggleEnabled = viewModel::toggleDictionaryEntryEnabled,
                         onDeleteEntry = viewModel::deleteDictionaryEntry,
@@ -267,6 +274,11 @@ private fun FlowmingoAppRoot(viewModel: AppViewModel = viewModel()) {
                             viewModel.copyToClipboard(text)
                             Toast.makeText(context, "已複製字典 JSON", Toast.LENGTH_SHORT).show()
                         },
+                        onSaveGistToken = viewModel::saveGistToken,
+                        onClearGistToken = viewModel::clearGistToken,
+                        onUpdateGistId = viewModel::updateGistId,
+                        onToggleGistAutoSync = viewModel::setGistAutoSyncEnabled,
+                        onSyncNow = viewModel::syncDictionaryNow,
                     )
 
                 MainTab.SETTINGS ->

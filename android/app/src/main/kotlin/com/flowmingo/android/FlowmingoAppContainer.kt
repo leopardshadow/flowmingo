@@ -12,6 +12,7 @@ import com.flowmingo.android.data.AndroidSQLiteRecordingVault
 import com.flowmingo.android.data.AppPreferences
 import com.flowmingo.android.data.DynamicGeminiProvider
 import com.flowmingo.android.data.KeystoreApiKeyStore
+import com.flowmingo.android.data.KeystoreGistTokenStore
 import com.flowmingo.android.data.OkHttpClientAdapter
 import com.flowmingo.android.ime.ImeBridge
 import com.flowmingo.android.ime.WaveformView
@@ -23,6 +24,11 @@ import com.flowmingo.core.coordinator.DictationCoordinatorDependencies
 import com.flowmingo.core.model.DeliveryEvent
 import com.flowmingo.core.model.HUDState
 import com.flowmingo.core.model.RecordingRecord
+import com.flowmingo.core.provider.HttpClientAdapter
+import com.flowmingo.core.sync.DictionarySyncOutcome
+import com.flowmingo.core.sync.DictionarySyncSettingsStore
+import com.flowmingo.core.sync.GistTokenProvider
+import com.flowmingo.core.sync.GitHubGistDictionarySyncEngine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,12 +38,26 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+
+public data class DictionarySyncUiStatus(
+    val isSyncing: Boolean = false,
+    val hasToken: Boolean = false,
+    val gistId: String = "",
+    val autoSyncEnabled: Boolean = true,
+    val lastSyncedAt: Instant? = null,
+    val statusMessage: String? = null,
+    val succeeded: Boolean? = null,
+)
 
 /**
  * Application-wide singleton dependency graph shared across [com.flowmingo.android.ui.MainActivity],
@@ -46,12 +66,21 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 public class FlowmingoAppContainer(
     context: Context,
+    vaultOverride: AndroidSQLiteRecordingVault? = null,
+    gistHttpClientOverride: HttpClientAdapter? = null,
+    gistTokenProviderOverride: GistTokenProvider? = null,
+    dictionarySyncSettingsOverride: DictionarySyncSettingsStore? = null,
+    private val onlineStateOverride: (() -> Boolean)? = null,
+    private val autoStartSyncOnBootstrap: Boolean = true,
 ) {
     public val appContext: Context = context.applicationContext
     public val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     public val preferences: AppPreferences = AppPreferences(appContext)
     public val apiKeyStore: KeystoreApiKeyStore = KeystoreApiKeyStore(appContext)
+    public val gistTokenStore: KeystoreGistTokenStore = KeystoreGistTokenStore(appContext)
+    public val dictionarySyncSettings: DictionarySyncSettingsStore =
+        dictionarySyncSettingsOverride ?: gistTokenStore
     public val httpClient: OkHttpClientAdapter = OkHttpClientAdapter()
     public val provider: DynamicGeminiProvider =
         DynamicGeminiProvider(
@@ -60,10 +89,19 @@ public class FlowmingoAppContainer(
         )
 
     public val vault: AndroidSQLiteRecordingVault =
-        AndroidSQLiteRecordingVault(
-            context = appContext,
-            databaseFile = File(appContext.filesDir, "vault/flowmingo.sqlite"),
-            recordingsDirectory = File(appContext.filesDir, "recordings"),
+        vaultOverride
+            ?: AndroidSQLiteRecordingVault(
+                context = appContext,
+                databaseFile = File(appContext.filesDir, "vault/flowmingo.sqlite"),
+                recordingsDirectory = File(appContext.filesDir, "recordings"),
+            )
+
+    public val dictionarySyncEngine: GitHubGistDictionarySyncEngine =
+        GitHubGistDictionarySyncEngine(
+            vault = vault,
+            httpClient = gistHttpClientOverride ?: httpClient,
+            tokenProvider = gistTokenProviderOverride ?: gistTokenStore,
+            settingsStore = dictionarySyncSettings,
         )
 
     public val audioCapture: AndroidAudioCaptureEngine =
@@ -102,6 +140,21 @@ public class FlowmingoAppContainer(
 
     private val mutableRecordingsRevision: MutableStateFlow<Long> = MutableStateFlow(0L)
     public val recordingsRevision: StateFlow<Long> = mutableRecordingsRevision.asStateFlow()
+
+    private val mutableDictionaryRevision: MutableStateFlow<Long> = MutableStateFlow(0L)
+    public val dictionaryRevision: StateFlow<Long> = mutableDictionaryRevision.asStateFlow()
+
+    private val mutableDictionarySyncStatus: MutableStateFlow<DictionarySyncUiStatus> =
+        MutableStateFlow(
+            DictionarySyncUiStatus(
+                hasToken = gistTokenProviderOverride != null || gistTokenStore.hasToken(),
+                gistId = dictionarySyncSettings.gistId.orEmpty(),
+                autoSyncEnabled = dictionarySyncSettings.gistAutoSyncEnabled,
+                lastSyncedAt = dictionarySyncSettings.gistLastSyncedAt,
+            ),
+        )
+    public val dictionarySyncStatus: StateFlow<DictionarySyncUiStatus> =
+        mutableDictionarySyncStatus.asStateFlow()
 
     private val bootstrapDeferred: CompletableDeferred<Unit> = CompletableDeferred()
     private val started: AtomicBoolean = AtomicBoolean(false)
@@ -157,6 +210,7 @@ public class FlowmingoAppContainer(
         networkMonitor.start()
         observeAudioLevels()
         startDueRetryScheduler()
+        startDictionarySyncScheduler()
 
         appScope.launch {
             try {
@@ -165,12 +219,17 @@ public class FlowmingoAppContainer(
                     notifyRecordingsChanged()
                     FlowmingoRetryWorker.schedule(appContext, delaySeconds = 1L)
                 }
-                if (networkMonitor.isOnline.value) {
+                if (currentIsOnline()) {
                     coordinator.processDueRetries()
                     notifyRecordingsChanged()
                 }
             } finally {
                 bootstrapDeferred.complete(Unit)
+            }
+            if (autoStartSyncOnBootstrap) {
+                appScope.launch {
+                    runScheduledDictionarySyncTick()
+                }
             }
         }
     }
@@ -304,6 +363,131 @@ public class FlowmingoAppContainer(
         mutableRecordingsRevision.value = mutableRecordingsRevision.value + 1L
     }
 
+    public fun notifyDictionaryChanged() {
+        mutableDictionaryRevision.value = mutableDictionaryRevision.value + 1L
+    }
+
+    public fun refreshDictionarySyncMetadata(
+        hasTokenOverride: Boolean? = null,
+        statusMessage: String? = mutableDictionarySyncStatus.value.statusMessage,
+        succeeded: Boolean? = mutableDictionarySyncStatus.value.succeeded,
+    ) {
+        mutableDictionarySyncStatus.update { current ->
+            current.copy(
+                hasToken = hasTokenOverride ?: current.hasToken,
+                gistId = dictionarySyncSettings.gistId.orEmpty(),
+                autoSyncEnabled = dictionarySyncSettings.gistAutoSyncEnabled,
+                lastSyncedAt = dictionarySyncSettings.gistLastSyncedAt,
+                statusMessage = statusMessage,
+                succeeded = succeeded,
+            )
+        }
+    }
+
+    public fun updateGistId(newGistId: String) {
+        val cleaned = newGistId.trim().takeIf { it.isNotEmpty() }
+        val changed = dictionarySyncSettings.gistId != cleaned
+        dictionarySyncSettings.gistId = cleaned
+        if (changed) {
+            dictionarySyncSettings.gistLastETag = null
+        }
+        refreshDictionarySyncMetadata(
+            statusMessage = if (cleaned == null) "已清空 Gist ID（下次同步將自動尋找或建立私密 Gist）" else "已更新 Gist ID",
+            succeeded = null,
+        )
+    }
+
+    public fun setGistAutoSyncEnabled(enabled: Boolean) {
+        dictionarySyncSettings.gistAutoSyncEnabled = enabled
+        refreshDictionarySyncMetadata()
+    }
+
+    public suspend fun syncDictionaryNow(): DictionarySyncOutcome {
+        mutableDictionarySyncStatus.update {
+            it.copy(
+                isSyncing = true,
+                statusMessage = "正在與 GitHub Gist 同步字典...",
+                succeeded = null,
+            )
+        }
+        val outcome = dictionarySyncEngine.syncNow(isOnline = currentIsOnline())
+        applyDictionarySyncOutcome(outcome)
+        return outcome
+    }
+
+    public suspend fun runScheduledDictionarySyncTick(): DictionarySyncOutcome {
+        if (!dictionarySyncSettings.gistAutoSyncEnabled || !currentIsOnline()) {
+            return dictionarySyncEngine.runScheduledSyncTick(isOnline = currentIsOnline())
+        }
+        mutableDictionarySyncStatus.update { it.copy(isSyncing = true) }
+        val outcome = dictionarySyncEngine.runScheduledSyncTick(isOnline = true)
+        applyDictionarySyncOutcome(outcome)
+        return outcome
+    }
+
+    private fun applyDictionarySyncOutcome(outcome: DictionarySyncOutcome) {
+        when (outcome) {
+            is DictionarySyncOutcome.Synced -> {
+                val timeLabel = formatSyncTimestamp(outcome.syncedAt)
+                val msg =
+                    if (outcome.createdNewGist) {
+                        "已建立私密 Gist 並同步 ${outcome.activeEntryCount} 筆 · $timeLabel"
+                    } else {
+                        "已同步 ${outcome.activeEntryCount} 筆 · $timeLabel"
+                    }
+                mutableDictionarySyncStatus.update {
+                    it.copy(
+                        isSyncing = false,
+                        gistId = outcome.gistId,
+                        lastSyncedAt = outcome.syncedAt,
+                        statusMessage = msg,
+                        succeeded = true,
+                    )
+                }
+                notifyDictionaryChanged()
+            }
+
+            is DictionarySyncOutcome.NotModified -> {
+                val timeLabel = formatSyncTimestamp(outcome.syncedAt)
+                mutableDictionarySyncStatus.update {
+                    it.copy(
+                        isSyncing = false,
+                        gistId = outcome.gistId,
+                        lastSyncedAt = outcome.syncedAt,
+                        statusMessage = "已是最新（${outcome.activeEntryCount} 筆）· $timeLabel",
+                        succeeded = true,
+                    )
+                }
+            }
+
+            is DictionarySyncOutcome.Failed -> {
+                mutableDictionarySyncStatus.update {
+                    it.copy(
+                        isSyncing = false,
+                        statusMessage = outcome.error.userFacingMessage,
+                        succeeded = false,
+                    )
+                }
+            }
+
+            DictionarySyncOutcome.SkippedNoToken,
+            DictionarySyncOutcome.SkippedDisabled,
+            DictionarySyncOutcome.SkippedOffline,
+            -> {
+                mutableDictionarySyncStatus.update { it.copy(isSyncing = false) }
+            }
+
+            DictionarySyncOutcome.SkippedInFlight -> {
+                // Keep isSyncing = true while the active single-flight sync completes.
+            }
+        }
+    }
+
+    private fun currentIsOnline(): Boolean = onlineStateOverride?.invoke() ?: networkMonitor.isOnline.value
+
+    private fun formatSyncTimestamp(instant: Instant): String =
+        SYNC_TIME_FORMATTER.format(instant.atZone(ZoneId.systemDefault()))
+
     private fun observeAudioLevels() {
         appScope.launch {
             audioCapture.audioLevels.collect { packet ->
@@ -327,12 +511,21 @@ public class FlowmingoAppContainer(
         appScope.launch {
             while (isActive) {
                 delay(DUE_RETRY_POLL_INTERVAL_MS)
-                if (networkMonitor.isOnline.value && coordinator.hudState !is HUDState.Recording) {
+                if (currentIsOnline() && coordinator.hudState !is HUDState.Recording) {
                     val results = coordinator.processDueRetries()
                     if (results.isNotEmpty()) {
                         notifyRecordingsChanged()
                     }
                 }
+            }
+        }
+    }
+
+    private fun startDictionarySyncScheduler() {
+        appScope.launch {
+            while (isActive) {
+                delay(GitHubGistDictionarySyncEngine.AUTO_SYNC_INTERVAL_MS)
+                runScheduledDictionarySyncTick()
             }
         }
     }
@@ -414,5 +607,7 @@ public class FlowmingoAppContainer(
 
     private companion object {
         private const val DUE_RETRY_POLL_INTERVAL_MS: Long = 5_000L
+        private val SYNC_TIME_FORMATTER: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("HH:mm:ss", Locale.getDefault())
     }
 }

@@ -21,6 +21,7 @@ AI 語音輸入與書面整理工具（類 Typeless 體驗），以**零遺失�
 - **主動重試引擎**：斷網、Timeout、HTTP 429/5xx 時明確回報狀態，背景指數退避（`2s → 5s → 15s → 30s → 60s`）+ 網路恢復自動補送；補送完成寫入歷史紀錄並通知複製，**絕不亂自動貼上**。
 - **取消防呆（2 秒分流）**：錄音 `< 2 秒` 取消視為誤觸自動清理；`>= 2 秒` 取消自動保留音檔入歷史紀錄，隨時一鍵「轉成文字」。
 - **繁體中文 + 英文夾雜精煉整理**：Single-Pass Gemini 多模態直出（預設 `gemini-3.5-flash-lite`），中英自動加半形空白、全形中文標點、去除贅字與口誤自改，並在歷史紀錄同時保留 **「潤飾後文字」與「原始逐字稿」對照**，支援搜尋、播放、重試與手動刪除（僅刪音檔或刪整筆）。
+- **跨平台個人字典自動同步（Private GitHub Gist）**：macOS / Windows / Android 共用同一個 Secret Gist（`flowmingo-dictionary.json`），支援啟動自動同步、**每 5 分鐘批次自動同步**（連續新增多個詞條合併為單次 `PATCH`、無異動以 `ETag 304` 輕量檢查）、設定頁「立即同步」按鈕、自動尋找／建立 Secret Gist 與軟刪除 Tombstone 防復活（詳見 [shared-spec/dictionary-sync.md](shared-spec/dictionary-sync.md)）。
 
 ---
 
@@ -31,11 +32,13 @@ flowmingo/
 ├── docs/
 │   ├── implementation-plan.md          # macOS 實作計畫
 │   ├── android-implementation-plan.md  # Android 實作計畫
-│   └── windows-implementation-plan.md  # Windows 實作計畫
+│   ├── windows-implementation-plan.md  # Windows 實作計畫
+│   └── dictionary-sync-plan.md         # 跨平台個人字典 Gist 同步計畫
 ├── shared-spec/                        # 跨平台單一事實來源（macOS / Android / Windows 共用）
 │   ├── prompts/dictation-zh-tw-en.md   # System Prompt 與 Structured JSON Output 契約
 │   ├── schemas/recording.schema.json   # 錄音歷史紀錄 JSON Schema
-│   ├── schemas/dictionary.schema.json  # 個人字典 JSON Schema
+│   ├── schemas/dictionary.schema.json  # 個人字典 JSON Schema（含 deletedAt Tombstone）
+│   ├── dictionary-sync.md              # 跨平台 Private GitHub Gist 同步契約
 │   └── state-machine.md                # 零遺失狀態機、重試排程與互動契約
 ├── macos/                              # macOS 原生 SwiftPM 專案（FlowmingoCore / FlowmingoMacKit / FlowmingoMac / FlowmingoLiveE2E）
 ├── android/                            # Android 原生 Gradle 專案（:core / :app）

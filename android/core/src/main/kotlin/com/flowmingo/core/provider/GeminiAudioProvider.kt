@@ -57,16 +57,23 @@ public data class HttpRequestData(
 public data class HttpResponseData(
     val statusCode: Int,
     val body: ByteArray,
+    val headers: Map<String, String> = emptyMap(),
 ) {
+    public fun headerIgnoreCase(name: String): String? =
+        headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is HttpResponseData) return false
-        return statusCode == other.statusCode && body.contentEquals(other.body)
+        return statusCode == other.statusCode &&
+            body.contentEquals(other.body) &&
+            headers == other.headers
     }
 
     override fun hashCode(): Int {
         var result = statusCode
         result = 31 * result + body.contentHashCode()
+        result = 31 * result + headers.hashCode()
         return result
     }
 }

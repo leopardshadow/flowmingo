@@ -20,6 +20,7 @@ import java.sql.ResultSet
 import java.sql.SQLException
 import java.sql.Types
 import java.time.Instant
+import java.util.Locale
 
 /**
  * Durable SQLite (WAL + synchronous=FULL) recording and personal dictionary vault backed by sqlite-jdbc.
@@ -286,40 +287,49 @@ public class JdbcSQLiteRecordingVault(
 
     override suspend fun upsertDictionaryEntry(entry: DictionaryEntry) {
         mutex.withLock {
+            val normalizedId = entry.id.trim().lowercase(Locale.ROOT)
+            executeUpdate("DELETE FROM dictionary_entries WHERE LOWER(id) = ? AND id != ?;") { stmt ->
+                stmt.setString(1, normalizedId)
+                stmt.setString(2, normalizedId)
+            }
             val sql =
                 """
                 INSERT INTO dictionary_entries (
-                    id, term, hints, note, enabled, created_at, updated_at, sync_status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    id, term, hints, note, enabled, created_at, updated_at, deleted_at, sync_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     term = excluded.term,
                     hints = excluded.hints,
                     note = excluded.note,
                     enabled = excluded.enabled,
+                    created_at = excluded.created_at,
                     updated_at = excluded.updated_at,
+                    deleted_at = excluded.deleted_at,
                     sync_status = excluded.sync_status;
                 """.trimIndent()
             executeUpdate(sql) { stmt ->
-                stmt.setString(1, entry.id)
+                stmt.setString(1, normalizedId)
                 stmt.setString(2, entry.term)
                 stmt.setString(3, json.encodeToString(entry.hints))
                 setOptionalString(stmt, 4, entry.note)
                 stmt.setInt(5, if (entry.enabled) 1 else 0)
                 stmt.setLong(6, entry.createdAt.toEpochMilli())
                 stmt.setLong(7, entry.updatedAt.toEpochMilli())
-                stmt.setString(8, entry.syncStatus.rawValue)
+                setOptionalLong(stmt, 8, entry.deletedAt?.toEpochMilli())
+                stmt.setString(9, entry.syncStatus.rawValue)
             }
         }
     }
 
     override suspend fun fetchDictionaryEntry(id: String): DictionaryEntry? =
         mutex.withLock {
+            val normalizedId = id.trim().lowercase(Locale.ROOT)
             val sql =
                 """
-                SELECT id, term, hints, note, enabled, created_at, updated_at, sync_status
-                FROM dictionary_entries WHERE id = ? LIMIT 1;
+                SELECT $DICTIONARY_COLUMNS
+                FROM dictionary_entries WHERE LOWER(id) = ? AND deleted_at IS NULL LIMIT 1;
                 """.trimIndent()
-            executeQuery(sql, { stmt -> stmt.setString(1, id) }) { rs ->
+            executeQuery(sql, { stmt -> stmt.setString(1, normalizedId) }) { rs ->
                 if (rs.next()) decodeDictionaryEntry(rs) else null
             }
         }
@@ -328,10 +338,10 @@ public class JdbcSQLiteRecordingVault(
         mutex.withLock {
             val sql =
                 buildString {
-                    append("SELECT id, term, hints, note, enabled, created_at, updated_at, sync_status ")
-                    append("FROM dictionary_entries")
+                    append("SELECT ").append(DICTIONARY_COLUMNS).append(" FROM dictionary_entries")
+                    append(" WHERE deleted_at IS NULL")
                     if (enabledOnly) {
-                        append(" WHERE enabled = 1")
+                        append(" AND enabled = 1")
                     }
                     append(" ORDER BY created_at ASC;")
                 }
@@ -346,11 +356,42 @@ public class JdbcSQLiteRecordingVault(
 
     override suspend fun deleteDictionaryEntry(id: String) {
         mutex.withLock {
-            executeUpdate("DELETE FROM dictionary_entries WHERE id = ?;") { stmt ->
-                stmt.setString(1, id)
+            val normalizedId = id.trim().lowercase(Locale.ROOT)
+            val nowMs = Instant.now().toEpochMilli()
+            val sql =
+                """
+                UPDATE dictionary_entries
+                SET deleted_at = ?, updated_at = ?, enabled = 0, sync_status = ?
+                WHERE LOWER(id) = ?;
+                """.trimIndent()
+            executeUpdate(sql) { stmt ->
+                stmt.setLong(1, nowMs)
+                stmt.setLong(2, nowMs)
+                stmt.setString(3, SyncStatus.PENDING_UPLOAD.rawValue)
+                stmt.setString(4, normalizedId)
             }
         }
     }
+
+    override suspend fun getAllDictionaryEntriesIncludingDeleted(): List<DictionaryEntry> =
+        mutex.withLock {
+            val sql = "SELECT $DICTIONARY_COLUMNS FROM dictionary_entries ORDER BY created_at ASC;"
+            executeQuery(sql, {}) { rs ->
+                val entries = mutableListOf<DictionaryEntry>()
+                while (rs.next()) {
+                    entries.add(decodeDictionaryEntry(rs))
+                }
+                entries
+            }
+        }
+
+    override suspend fun hasPendingDictionarySync(): Boolean =
+        mutex.withLock {
+            val sql = "SELECT 1 FROM dictionary_entries WHERE sync_status != ? LIMIT 1;"
+            executeQuery(sql, { stmt -> stmt.setString(1, SyncStatus.SYNCED.rawValue) }) { rs ->
+                rs.next()
+            }
+        }
 
     override fun close() {
         runCatching { connection.close() }
@@ -602,7 +643,8 @@ public class JdbcSQLiteRecordingVault(
             enabled = rs.getInt(5) != 0,
             createdAt = Instant.ofEpochMilli(rs.getLong(6)),
             updatedAt = Instant.ofEpochMilli(rs.getLong(7)),
-            syncStatus = SyncStatus.fromRawValue(rs.getString(8)) ?: SyncStatus.LOCAL_ONLY,
+            deletedAt = getOptionalLong(rs, 8)?.let(Instant::ofEpochMilli),
+            syncStatus = SyncStatus.fromRawValue(rs.getString(9)) ?: SyncStatus.LOCAL_ONLY,
         )
 
     private fun decodeStringList(raw: String?): List<String> {
@@ -619,8 +661,26 @@ public class JdbcSQLiteRecordingVault(
                     stmt.execute(sql)
                 }
             }
+            ensureDictionaryDeletedAtColumn(conn)
         } catch (e: SQLException) {
             throw VaultException.StatementFailed("SQLite schema/PRAGMA setup failed: ${e.message}", e)
+        }
+    }
+
+    private fun ensureDictionaryDeletedAtColumn(conn: Connection) {
+        var hasDeletedAt = false
+        conn.createStatement().use { stmt ->
+            stmt.executeQuery("PRAGMA table_info(dictionary_entries);").use { rs ->
+                while (rs.next()) {
+                    if (rs.getString("name").equals("deleted_at", ignoreCase = true)) {
+                        hasDeletedAt = true
+                        break
+                    }
+                }
+            }
+            if (!hasDeletedAt) {
+                stmt.execute("ALTER TABLE dictionary_entries ADD COLUMN deleted_at INTEGER;")
+            }
         }
     }
 
@@ -741,6 +801,9 @@ public class JdbcSQLiteRecordingVault(
                 "detected_languages, error_kind, error_message, retry_count, next_retry_at, " +
                 "mic_device_name, target_app_bundle_id, provider_id, latency_ms, sync_status"
 
+        private const val DICTIONARY_COLUMNS: String =
+            "id, term, hints, note, enabled, created_at, updated_at, deleted_at, sync_status"
+
         private val SETUP_STATEMENTS: List<String> =
             listOf(
                 "PRAGMA journal_mode = WAL;",
@@ -782,6 +845,7 @@ public class JdbcSQLiteRecordingVault(
                     enabled INTEGER NOT NULL DEFAULT 1,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER,
                     sync_status TEXT NOT NULL DEFAULT 'localOnly'
                 );
                 """.trimIndent(),

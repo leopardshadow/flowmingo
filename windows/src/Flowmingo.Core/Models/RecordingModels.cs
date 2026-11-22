@@ -236,6 +236,10 @@ public sealed record DictionaryEntry
     [JsonPropertyName("updatedAt")]
     public DateTimeOffset UpdatedAt { get; init; } = DateTimeOffset.UtcNow;
 
+    [JsonPropertyName("deletedAt")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? DeletedAt { get; init; }
+
     [JsonPropertyName("syncStatus")]
     public SyncStatus SyncStatus { get; init; } = SyncStatus.LocalOnly;
 }

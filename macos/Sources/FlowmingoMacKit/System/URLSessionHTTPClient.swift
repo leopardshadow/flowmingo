@@ -22,7 +22,11 @@ public final class MacURLSessionHTTPClient: HTTPClient, Sendable {
         guard let httpResponse = response as? HTTPURLResponse else {
             throw TranscriptionError(kind: .invalidResponse, message: "Missing HTTPURLResponse")
         }
-        return HTTPResponseData(statusCode: httpResponse.statusCode, data: data)
+        return HTTPResponseData(
+            statusCode: httpResponse.statusCode,
+            data: data,
+            headers: HTTPResponseData.extractHeaders(from: httpResponse)
+        )
     }
 
     /// Lightweight API key and model verification against Gemini's model metadata endpoint.

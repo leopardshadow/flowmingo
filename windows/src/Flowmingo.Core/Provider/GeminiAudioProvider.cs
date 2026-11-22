@@ -28,7 +28,34 @@ public sealed record HttpRequestData(
 
 public sealed record HttpResponseData(
     int StatusCode,
-    ReadOnlyMemory<byte> Body);
+    ReadOnlyMemory<byte> Body,
+    IReadOnlyDictionary<string, string>? Headers = null)
+{
+    public string? GetHeader(string name)
+    {
+        if (Headers is null || string.IsNullOrWhiteSpace(name))
+        {
+            return null;
+        }
+
+        if (Headers.TryGetValue(name, out string? direct))
+        {
+            return direct;
+        }
+
+        foreach (KeyValuePair<string, string> pair in Headers)
+        {
+            if (pair.Key.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return pair.Value;
+            }
+        }
+
+        return null;
+    }
+
+    public string? ETag => GetHeader("ETag");
+}
 
 public interface IHttpClientAdapter
 {
@@ -93,7 +120,24 @@ public sealed class SystemHttpClientAdapter : IHttpClientAdapter, IDisposable
         {
             using HttpResponseMessage response = await _httpClient.SendAsync(message, timeoutCts.Token);
             byte[] responseBytes = await response.Content.ReadAsByteArrayAsync(timeoutCts.Token);
-            return new HttpResponseData((int)response.StatusCode, responseBytes);
+
+            Dictionary<string, string> responseHeaders = new(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, IEnumerable<string>> header in response.Headers)
+            {
+                responseHeaders[header.Key] = string.Join(", ", header.Value);
+            }
+
+            foreach (KeyValuePair<string, IEnumerable<string>> header in response.Content.Headers)
+            {
+                responseHeaders[header.Key] = string.Join(", ", header.Value);
+            }
+
+            if (response.Headers.ETag is not null && !responseHeaders.ContainsKey("ETag"))
+            {
+                responseHeaders["ETag"] = response.Headers.ETag.ToString();
+            }
+
+            return new HttpResponseData((int)response.StatusCode, responseBytes, responseHeaders);
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {

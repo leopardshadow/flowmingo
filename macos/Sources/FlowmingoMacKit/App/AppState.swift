@@ -45,10 +45,15 @@ public final class AppState: ObservableObject {
         "gemini-2.5-flash-lite"
     ]
 
-    private enum DefaultsKey {
+    enum DefaultsKey {
         static let selectedModel = "flowmingo.selectedModel"
         static let selectedMicrophoneUID = "flowmingo.selectedMicrophoneUID"
         static let restoreClipboard = "flowmingo.restoreClipboardAfterPaste"
+        static let gistAutoSyncEnabled = "flowmingo.gistAutoSyncEnabled"
+        static let gistId = "flowmingo.gistId"
+        static let gistLastETag = "flowmingo.gistLastETag"
+        static let gistLastSyncedAt = "flowmingo.gistLastSyncedAt"
+        static let gistSyncIntervalSeconds = "flowmingo.gistSyncIntervalSeconds"
     }
 
     @Published public var hudState: HUDState = .idle
@@ -68,6 +73,12 @@ public final class AppState: ObservableObject {
     @Published public var crashRecoveryBanner: String?
     @Published public var lastStatusMessage: String?
     @Published public var hotkeyActive = false
+    @Published public var isDictionarySyncing = false
+    @Published public var dictionarySyncStatus: String?
+    @Published public var lastDictionarySyncAt: Date?
+    @Published public var hasGistToken = false
+    @Published public var gistId = ""
+    @Published public var gistAutoSyncEnabled = true
 
     public let permissionManager = PermissionManager()
     public let playbackController = AudioPlaybackController()
@@ -79,6 +90,9 @@ public final class AppState: ObservableObject {
     let provider: DynamicGeminiProvider
     let audioCapture: MacAudioCaptureEngine
     let textInserter: MacTextInserter
+    var dictionarySyncEngine: GitHubGistDictionarySyncEngine?
+    var gistLastETag = ""
+    public var gistSyncIntervalSeconds = GistSyncConfiguration.defaultSyncIntervalSeconds
     var coordinator: DictationCoordinator?
     var hotkeyManager: MacHotkeyManager?
     var networkMonitor: MacNetworkMonitor?
@@ -93,6 +107,7 @@ public final class AppState: ObservableObject {
     nonisolated(unsafe) var retryLoopTask: Task<Void, Never>?
     nonisolated(unsafe) var hudAutoHideTask: Task<Void, Never>?
     nonisolated(unsafe) var audioMeterTask: Task<Void, Never>?
+    nonisolated(unsafe) var dictionarySyncLoopTask: Task<Void, Never>?
     private var hasStarted = false
 
     public var pendingRetryCount: Int {
@@ -106,10 +121,24 @@ public final class AppState: ObservableObject {
         let savedModel = defaults.string(forKey: DefaultsKey.selectedModel) ?? GeminiAudioProvider.defaultModel
         let savedMicUID = defaults.string(forKey: DefaultsKey.selectedMicrophoneUID) ?? ""
         let savedRestore = defaults.object(forKey: DefaultsKey.restoreClipboard) as? Bool ?? true
+        let savedGistAutoSync = defaults.object(forKey: DefaultsKey.gistAutoSyncEnabled) as? Bool ?? true
+        let savedGistId = defaults.string(forKey: DefaultsKey.gistId) ?? ""
+        let savedGistETag = defaults.string(forKey: DefaultsKey.gistLastETag) ?? ""
+        let savedGistSyncedAt = defaults.object(forKey: DefaultsKey.gistLastSyncedAt) as? Date
+        let savedInterval = defaults.double(forKey: DefaultsKey.gistSyncIntervalSeconds)
 
         self.selectedModel = savedModel
         self.selectedMicrophoneUID = savedMicUID
         self.restoreClipboardAfterPaste = savedRestore
+        self.gistAutoSyncEnabled = savedGistAutoSync
+        self.gistId = savedGistId
+        self.gistLastETag = savedGistETag
+        self.lastDictionarySyncAt = savedGistSyncedAt
+        self.gistSyncIntervalSeconds = savedInterval > 0
+            ? savedInterval
+            : GistSyncConfiguration.defaultSyncIntervalSeconds
+        let storedGistToken = (try? keychainStore.loadGistToken()) ?? ""
+        self.hasGistToken = !storedGistToken.isEmpty
 
         self.provider = DynamicGeminiProvider(initialModel: savedModel, httpClient: httpClient)
         self.audioCapture = MacAudioCaptureEngine(selectedDeviceUID: savedMicUID.isEmpty ? nil : savedMicUID)
@@ -118,6 +147,14 @@ public final class AppState: ObservableObject {
         let vaultResult = Self.openVault()
         self.vault = vaultResult.vault
         self.vaultOpenError = vaultResult.errorMessage
+        if let openedVault = vaultResult.vault {
+            self.dictionarySyncEngine = GitHubGistDictionarySyncEngine(
+                vault: openedVault,
+                httpClient: httpClient
+            )
+        } else {
+            self.dictionarySyncEngine = nil
+        }
 
         configureCoordinatorAndMonitors()
     }
@@ -127,6 +164,7 @@ public final class AppState: ObservableObject {
         retryLoopTask?.cancel()
         hudAutoHideTask?.cancel()
         audioMeterTask?.cancel()
+        dictionarySyncLoopTask?.cancel()
     }
 
     public func startIfNeeded() {
@@ -153,6 +191,7 @@ public final class AppState: ObservableObject {
         startAudioMeterStream()
         networkMonitor?.start()
         startRetryLoop()
+        startDictionarySyncLoop()
 
         Task { [weak self] in
             await self?.runBootstrapAndInitialLoad()

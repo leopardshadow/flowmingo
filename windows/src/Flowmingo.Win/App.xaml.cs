@@ -6,6 +6,7 @@ using Flowmingo.Core.Models;
 using Flowmingo.Core.Provider;
 using Flowmingo.Core.StateMachine;
 using Flowmingo.Core.Storage;
+using Flowmingo.Core.Sync;
 using Flowmingo.Win.SystemServices;
 using Flowmingo.Win.UI;
 using Flowmingo.WinKit.App;
@@ -48,9 +49,11 @@ public partial class App : WpfApplication, IDisposable
     private HistoryWindow? _historyWindow;
     private SettingsWindow? _settingsWindow;
     private DispatcherTimer? _retryPollTimer;
+    private DispatcherTimer? _dictionarySyncTimer;
     private DispatcherTimer? _hudAutoHideTimer;
     private string _recordingsDir = string.Empty;
     private int _retryPollRunning;
+    private int _dictionarySyncTickRunning;
     private bool _disposed;
 
     private enum TrayIconVisualState
@@ -82,6 +85,7 @@ public partial class App : WpfApplication, IDisposable
         }
 
         _retryPollTimer?.Stop();
+        _dictionarySyncTimer?.Stop();
         _hudAutoHideTimer?.Stop();
 
         _hotkeyManager?.Dispose();
@@ -208,6 +212,8 @@ public partial class App : WpfApplication, IDisposable
             focusDetector.GetFocusSnapshotAsync,
             restoreClipboard: initialSettings.RestoreClipboardAfterPaste);
         var apiKeyStore = DpapiApiKeyStoreFactory.Create(appDataRoot);
+        var gistTokenStore = DpapiGistTokenStoreFactory.Create(appDataRoot);
+        var dictionarySyncEngine = new GitHubGistDictionarySyncEngine(_vault, _httpClient, gistTokenStore);
         _networkMonitor = new WinNetworkMonitor();
         var startupService = new StartupRegistrationService();
 
@@ -223,7 +229,9 @@ public partial class App : WpfApplication, IDisposable
             audioCompressor: compressor,
             networkMonitor: _networkMonitor,
             startupRegistration: startupService,
-            connectionTester: connectionTester);
+            connectionTester: connectionTester,
+            gistTokenStore: gistTokenStore,
+            dictionarySyncEngine: dictionarySyncEngine);
 
         _controller = new FlowmingoAppController(deps);
         _controller.HudStateChanged += OnHudStateChanged;
@@ -252,6 +260,11 @@ public partial class App : WpfApplication, IDisposable
         _retryPollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         _retryPollTimer.Tick += OnRetryPollTick;
         _retryPollTimer.Start();
+
+        int syncIntervalSeconds = Math.Max(60, initialSettings.GistSyncIntervalSeconds);
+        _dictionarySyncTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(syncIntervalSeconds) };
+        _dictionarySyncTimer.Tick += OnDictionarySyncTick;
+        _dictionarySyncTimer.Start();
 
         if (!await apiKeyStore.HasApiKeyAsync())
         {
@@ -581,6 +594,33 @@ public partial class App : WpfApplication, IDisposable
         finally
         {
             _ = Interlocked.Exchange(ref _retryPollRunning, 0);
+        }
+    }
+
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Periodic 5-minute dictionary sync timer safely isolates transient errors.")]
+    private async void OnDictionarySyncTick(object? sender, EventArgs e)
+    {
+        if (_controller is null || !_controller.IsOnline)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _dictionarySyncTickRunning, 1, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = await _controller.RunScheduledDictionarySyncTickAsync();
+        }
+        catch (Exception)
+        {
+            // Pending dictionary changes remain safely persisted in SQLite.
+        }
+        finally
+        {
+            _ = Interlocked.Exchange(ref _dictionarySyncTickRunning, 0);
         }
     }
 

@@ -27,6 +27,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.time.Instant
+import java.util.Locale
 
 public data class StorageSummary(
     val totalRecordings: Int,
@@ -307,32 +308,36 @@ public class AndroidSQLiteRecordingVault(
 
     override suspend fun upsertDictionaryEntry(entry: DictionaryEntry) {
         withLockedIo { db ->
+            val normalizedId = entry.id.trim().lowercase(Locale.ROOT)
+            db.delete(TABLE_DICTIONARY, "LOWER(id) = ? AND id != ?", arrayOf(normalizedId, normalizedId))
             val values =
                 ContentValues().apply {
-                    put("id", entry.id)
+                    put("id", normalizedId)
                     put("term", entry.term)
                     put("hints", json.encodeToString(entry.hints))
-                    if (entry.note != null) put("note", entry.note) else putNull("note")
+                    putOptionalString("note", entry.note)
                     put("enabled", if (entry.enabled) 1 else 0)
                     put("created_at", entry.createdAt.toEpochMilli())
                     put("updated_at", entry.updatedAt.toEpochMilli())
+                    putOptionalLong("deleted_at", entry.deletedAt?.toEpochMilli())
                     put("sync_status", entry.syncStatus.rawValue)
                 }
             val result = db.insertWithOnConflict(TABLE_DICTIONARY, null, values, SQLiteDatabase.CONFLICT_REPLACE)
             if (result == -1L) {
-                throw VaultException.StatementFailed("Failed to upsert dictionary entry ${entry.id}")
+                throw VaultException.StatementFailed("Failed to upsert dictionary entry $normalizedId")
             }
         }
     }
 
     override suspend fun fetchDictionaryEntry(id: String): DictionaryEntry? =
         withLockedIo { db ->
+            val normalizedId = id.trim().lowercase(Locale.ROOT)
             val sql =
                 """
-                SELECT id, term, hints, note, enabled, created_at, updated_at, sync_status
-                FROM dictionary_entries WHERE id = ? LIMIT 1;
+                SELECT $DICTIONARY_COLUMNS
+                FROM dictionary_entries WHERE LOWER(id) = ? AND deleted_at IS NULL LIMIT 1;
                 """.trimIndent()
-            db.rawQuery(sql, arrayOf(id)).use { cursor ->
+            db.rawQuery(sql, arrayOf(normalizedId)).use { cursor ->
                 if (cursor.moveToFirst()) decodeDictionaryEntry(cursor) else null
             }
         }
@@ -341,10 +346,10 @@ public class AndroidSQLiteRecordingVault(
         withLockedIo { db ->
             val sql =
                 buildString {
-                    append("SELECT id, term, hints, note, enabled, created_at, updated_at, sync_status ")
-                    append("FROM dictionary_entries")
+                    append("SELECT ").append(DICTIONARY_COLUMNS).append(" FROM dictionary_entries")
+                    append(" WHERE deleted_at IS NULL")
                     if (enabledOnly) {
-                        append(" WHERE enabled = 1")
+                        append(" AND enabled = 1")
                     }
                     append(" ORDER BY created_at ASC;")
                 }
@@ -359,9 +364,38 @@ public class AndroidSQLiteRecordingVault(
 
     override suspend fun deleteDictionaryEntry(id: String) {
         withLockedIo { db ->
-            db.delete(TABLE_DICTIONARY, "id = ?", arrayOf(id))
+            val normalizedId = id.trim().lowercase(Locale.ROOT)
+            val nowMs = Instant.now().toEpochMilli()
+            val values =
+                ContentValues().apply {
+                    put("deleted_at", nowMs)
+                    put("updated_at", nowMs)
+                    put("enabled", 0)
+                    put("sync_status", SyncStatus.PENDING_UPLOAD.rawValue)
+                }
+            db.update(TABLE_DICTIONARY, values, "LOWER(id) = ?", arrayOf(normalizedId))
         }
     }
+
+    override suspend fun getAllDictionaryEntriesIncludingDeleted(): List<DictionaryEntry> =
+        withLockedIo { db ->
+            val sql = "SELECT $DICTIONARY_COLUMNS FROM dictionary_entries ORDER BY created_at ASC;"
+            db.rawQuery(sql, null).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        add(decodeDictionaryEntry(cursor))
+                    }
+                }
+            }
+        }
+
+    override suspend fun hasPendingDictionarySync(): Boolean =
+        withLockedIo { db ->
+            val sql = "SELECT 1 FROM dictionary_entries WHERE sync_status != ? LIMIT 1;"
+            db.rawQuery(sql, arrayOf(SyncStatus.SYNCED.rawValue)).use { cursor ->
+                cursor.moveToFirst()
+            }
+        }
 
     override fun close() {
         runCatching { helper.close() }
@@ -638,7 +672,8 @@ public class AndroidSQLiteRecordingVault(
             enabled = cursor.getInt(4) != 0,
             createdAt = Instant.ofEpochMilli(cursor.getLong(5)),
             updatedAt = Instant.ofEpochMilli(cursor.getLong(6)),
-            syncStatus = SyncStatus.fromRawValue(cursor.getString(7)) ?: SyncStatus.LOCAL_ONLY,
+            deletedAt = cursor.getOptionalLong(7)?.let(Instant::ofEpochMilli),
+            syncStatus = SyncStatus.fromRawValue(cursor.getString(8)) ?: SyncStatus.LOCAL_ONLY,
         )
 
     private fun decodeStringList(raw: String?): List<String> {
@@ -713,17 +748,47 @@ public class AndroidSQLiteRecordingVault(
             for (statement in SCHEMA_STATEMENTS) {
                 db.execSQL(statement)
             }
+            ensureDictionaryDeletedAtColumn(db)
         }
 
         override fun onUpgrade(
             db: SQLiteDatabase,
             oldVersion: Int,
             newVersion: Int,
-        ) = Unit
+        ) {
+            for (statement in SCHEMA_STATEMENTS) {
+                db.execSQL(statement)
+            }
+            ensureDictionaryDeletedAtColumn(db)
+        }
+
+        override fun onOpen(db: SQLiteDatabase) {
+            super.onOpen(db)
+            if (!db.isReadOnly) {
+                ensureDictionaryDeletedAtColumn(db)
+            }
+        }
+
+        private fun ensureDictionaryDeletedAtColumn(db: SQLiteDatabase) {
+            var hasDeletedAt = false
+            db.rawQuery("PRAGMA table_info($TABLE_DICTIONARY);", null).use { cursor ->
+                val nameIndex = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    val colName = if (nameIndex >= 0) cursor.getString(nameIndex) else cursor.getString(1)
+                    if (colName.equals("deleted_at", ignoreCase = true)) {
+                        hasDeletedAt = true
+                        break
+                    }
+                }
+            }
+            if (!hasDeletedAt) {
+                db.execSQL("ALTER TABLE $TABLE_DICTIONARY ADD COLUMN deleted_at INTEGER;")
+            }
+        }
     }
 
     public companion object {
-        private const val DATABASE_VERSION: Int = 1
+        private const val DATABASE_VERSION: Int = 2
         private const val TABLE_RECORDINGS: String = "recordings"
         private const val TABLE_DICTIONARY: String = "dictionary_entries"
 
@@ -732,6 +797,9 @@ public class AndroidSQLiteRecordingVault(
                 "audio_size_bytes, duration_seconds, raw_transcript, polished_text, " +
                 "detected_languages, error_kind, error_message, retry_count, next_retry_at, " +
                 "mic_device_name, target_app_bundle_id, provider_id, latency_ms, sync_status"
+
+        private const val DICTIONARY_COLUMNS: String =
+            "id, term, hints, note, enabled, created_at, updated_at, deleted_at, sync_status"
 
         private val SCHEMA_STATEMENTS: List<String> =
             listOf(
@@ -770,6 +838,7 @@ public class AndroidSQLiteRecordingVault(
                     enabled INTEGER NOT NULL DEFAULT 1,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL,
+                    deleted_at INTEGER,
                     sync_status TEXT NOT NULL DEFAULT 'localOnly'
                 );
                 """.trimIndent(),

@@ -84,4 +84,8 @@ public interface RecordingVault {
     public suspend fun fetchDictionaryEntries(enabledOnly: Boolean = false): List<DictionaryEntry>
 
     public suspend fun deleteDictionaryEntry(id: String)
+
+    public suspend fun getAllDictionaryEntriesIncludingDeleted(): List<DictionaryEntry>
+
+    public suspend fun hasPendingDictionarySync(): Boolean
 }

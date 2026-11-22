@@ -30,10 +30,28 @@ public protocol TranscriptionProvider: Sendable {
 public struct HTTPResponseData: Sendable, Equatable {
     public let statusCode: Int
     public let data: Data
+    public let headers: [String: String]
 
-    public init(statusCode: Int, data: Data) {
+    public init(statusCode: Int, data: Data, headers: [String: String] = [:]) {
         self.statusCode = statusCode
         self.data = data
+        self.headers = headers
+    }
+
+    public func headerValue(for name: String) -> String? {
+        let lowerName = name.lowercased()
+        for (key, value) in headers where key.lowercased() == lowerName {
+            return value
+        }
+        return nil
+    }
+
+    public static func extractHeaders(from response: HTTPURLResponse) -> [String: String] {
+        var result: [String: String] = [:]
+        for (key, value) in response.allHeaderFields {
+            result[String(describing: key)] = String(describing: value)
+        }
+        return result
     }
 }
 
@@ -53,7 +71,11 @@ public struct URLSessionHTTPClient: HTTPClient {
         guard let httpResponse = response as? HTTPURLResponse else {
             throw TranscriptionError(kind: .invalidResponse, message: "Missing HTTPURLResponse")
         }
-        return HTTPResponseData(statusCode: httpResponse.statusCode, data: data)
+        return HTTPResponseData(
+            statusCode: httpResponse.statusCode,
+            data: data,
+            headers: HTTPResponseData.extractHeaders(from: httpResponse)
+        )
     }
 }
 

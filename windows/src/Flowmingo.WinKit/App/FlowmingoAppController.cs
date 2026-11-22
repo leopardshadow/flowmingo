@@ -10,6 +10,7 @@ using Flowmingo.Core.Provider;
 using Flowmingo.Core.Retry;
 using Flowmingo.Core.StateMachine;
 using Flowmingo.Core.Storage;
+using Flowmingo.Core.Sync;
 using Flowmingo.WinKit.Audio;
 using Flowmingo.WinKit.Delivery;
 using Flowmingo.WinKit.Hotkey;
@@ -252,7 +253,9 @@ public sealed class FlowmingoAppControllerDependencies
         IConnectionTester? connectionTester = null,
         IClock? clock = null,
         ProactiveRetryPolicy? retryPolicy = null,
-        double cancelSaveThresholdSeconds = 2.0)
+        double cancelSaveThresholdSeconds = 2.0,
+        IGistTokenStore? gistTokenStore = null,
+        IDictionarySyncEngine? dictionarySyncEngine = null)
     {
         Vault = vault ?? throw new ArgumentNullException(nameof(vault));
         Provider = provider ?? throw new ArgumentNullException(nameof(provider));
@@ -269,6 +272,8 @@ public sealed class FlowmingoAppControllerDependencies
         Clock = clock ?? new SystemClock();
         RetryPolicy = retryPolicy ?? new ProactiveRetryPolicy();
         CancelSaveThresholdSeconds = cancelSaveThresholdSeconds;
+        GistTokenStore = gistTokenStore;
+        DictionarySyncEngine = dictionarySyncEngine;
     }
 
     public IRecordingVault Vault { get; }
@@ -286,6 +291,8 @@ public sealed class FlowmingoAppControllerDependencies
     public IClock Clock { get; }
     public ProactiveRetryPolicy RetryPolicy { get; }
     public double CancelSaveThresholdSeconds { get; }
+    public IGistTokenStore? GistTokenStore { get; }
+    public IDictionarySyncEngine? DictionarySyncEngine { get; }
 }
 
 public sealed class HudStateChangedEventArgs(HudState state) : EventArgs
@@ -337,6 +344,7 @@ public sealed class FlowmingoAppController : INotifyPropertyChanged, IDisposable
     private StorageSummary _storageSummary = StorageSummary.Empty;
     private AppSettings _settings;
     private WinFocusSnapshot? _stopFocusSnapshot;
+    private readonly CancellationTokenSource _disposeCts = new();
     private bool _disposed;
 
     public FlowmingoAppController(FlowmingoAppControllerDependencies dependencies)
@@ -411,6 +419,10 @@ public sealed class FlowmingoAppController : INotifyPropertyChanged, IDisposable
     public StorageSummary StorageSummary => _storageSummary;
     public AppSettings Settings => _settings;
     public WinHotkeyHookProcessor HookProcessor { get; }
+    public bool IsDictionarySyncing { get; private set; }
+    public string DictionarySyncStatus { get; private set; } = string.Empty;
+    public DateTimeOffset? LastDictionarySyncAt { get; private set; }
+    public bool HasGistToken { get; private set; }
 
     public int PendingRetryCount => _records.Count(r =>
         r.Status is RecordingStatus.RetryingScheduled or RecordingStatus.FailedActionRequired);
@@ -435,6 +447,21 @@ public sealed class FlowmingoAppController : INotifyPropertyChanged, IDisposable
         _deps.NetworkMonitor?.StartMonitoring();
         await RefreshRecordsAsync(cancellationToken);
         await RefreshDictionaryAsync(cancellationToken);
+
+        LastDictionarySyncAt = _settings.GistLastSyncedAtUtc;
+        OnPropertyChanged(nameof(LastDictionarySyncAt));
+
+        HasGistToken = _deps.GistTokenStore is not null
+            && await _deps.GistTokenStore.HasGistTokenAsync(cancellationToken);
+        OnPropertyChanged(nameof(HasGistToken));
+
+        if (HasGistToken
+            && _settings.GistSyncEnabled
+            && _isOnline
+            && _deps.DictionarySyncEngine is not null)
+        {
+            _ = Task.Run(() => RunStartupDictionarySyncAsync(_disposeCts.Token), _disposeCts.Token);
+        }
     }
 
     public async Task<WinHotkeyHookDecision> HandleHookEventAsync(
@@ -722,14 +749,19 @@ public sealed class FlowmingoAppController : INotifyPropertyChanged, IDisposable
     public async Task SaveDictionaryEntryAsync(DictionaryEntry entry, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        DictionaryEntry updated = entry with { UpdatedAt = _deps.Clock.UtcNow };
+        DictionaryEntry updated = entry with
+        {
+            UpdatedAt = _deps.Clock.UtcNow,
+            DeletedAt = null,
+            SyncStatus = SyncStatus.PendingUpload,
+        };
         await _deps.Vault.UpsertDictionaryEntryAsync(updated, cancellationToken);
         await RefreshDictionaryAsync(cancellationToken);
     }
 
     public async Task DeleteDictionaryEntryAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        await _deps.Vault.DeleteDictionaryEntryAsync(id, cancellationToken);
+        await _deps.Vault.DeleteDictionaryEntryAsync(id, _deps.Clock.UtcNow, cancellationToken);
         await RefreshDictionaryAsync(cancellationToken);
     }
 
@@ -743,15 +775,191 @@ public sealed class FlowmingoAppController : INotifyPropertyChanged, IDisposable
         return count;
     }
 
+    public async Task SaveGistTokenAsync(string token, CancellationToken cancellationToken = default)
+    {
+        if (_deps.GistTokenStore is null)
+        {
+            return;
+        }
+
+        await _deps.GistTokenStore.SaveGistTokenAsync(token, cancellationToken);
+        HasGistToken = await _deps.GistTokenStore.HasGistTokenAsync(cancellationToken);
+        OnPropertyChanged(nameof(HasGistToken));
+        SetDictionarySyncStatus(HasGistToken
+            ? "已安全加密儲存 GitHub Gist Token，可點擊「立即同步」或等待 5 分鐘自動同步。"
+            : "已清除 GitHub Gist Token。");
+        SetStatusMessage(HasGistToken ? "已安全加密儲存 GitHub Gist Token。" : "已清除 GitHub Gist Token。");
+    }
+
+    public Task<string?> GetGistTokenAsync(CancellationToken cancellationToken = default) =>
+        _deps.GistTokenStore is null
+            ? Task.FromResult<string?>(null)
+            : _deps.GistTokenStore.GetGistTokenAsync(cancellationToken);
+
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Dictionary sync surfaces structured errors to UI status without crashing background timers or losing pending local changes.")]
+    public async Task<DictionarySyncResult?> SyncDictionaryNowAsync(
+        bool manual = true,
+        CancellationToken cancellationToken = default)
+    {
+        if (_disposed)
+        {
+            return null;
+        }
+
+        if (_deps.DictionarySyncEngine is null)
+        {
+            if (manual)
+            {
+                SetDictionarySyncStatus("未設定字典同步引擎。");
+            }
+
+            return null;
+        }
+
+        bool hasToken = _deps.GistTokenStore is not null
+            && await _deps.GistTokenStore.HasGistTokenAsync(cancellationToken);
+        if (HasGistToken != hasToken)
+        {
+            HasGistToken = hasToken;
+            OnPropertyChanged(nameof(HasGistToken));
+        }
+
+        if (!hasToken)
+        {
+            if (manual)
+            {
+                SetDictionarySyncStatus(DictionarySyncErrorKind.MissingToken.GetUserFacingSummary());
+            }
+
+            return null;
+        }
+
+        if (!_isOnline)
+        {
+            if (manual)
+            {
+                SetDictionarySyncStatus(DictionarySyncErrorKind.NetworkOffline.GetUserFacingSummary());
+            }
+
+            return null;
+        }
+
+        IsDictionarySyncing = true;
+        OnPropertyChanged(nameof(IsDictionarySyncing));
+        SetDictionarySyncStatus("正在與 Private GitHub Gist 同步個人字典...");
+
+        try
+        {
+            var config = new GistSyncConfiguration(
+                GistId: _settings.GistId,
+                LastETag: _settings.GistLastETag);
+            DictionarySyncResult result = await _deps.DictionarySyncEngine.SyncAsync(
+                config,
+                forceFullSync: false,
+                cancellationToken: cancellationToken);
+
+            if (_disposed)
+            {
+                return result;
+            }
+
+            AppSettings updatedSettings = _settings with
+            {
+                GistId = result.GistId,
+                GistLastETag = result.ETag,
+                GistLastSyncedAtUtc = result.SyncedAtUtc,
+            };
+            _settings = updatedSettings;
+            _deps.SettingsStore.Save(updatedSettings);
+            OnPropertyChanged(nameof(Settings));
+
+            LastDictionarySyncAt = result.SyncedAtUtc;
+            OnPropertyChanged(nameof(LastDictionarySyncAt));
+
+            if (!result.NotModified || result.LocalChangesApplied > 0)
+            {
+                await RefreshDictionaryAsync(cancellationToken);
+            }
+
+            string summary = result switch
+            {
+                { NotModified: true } => $"已同步 {result.ActiveEntryCount} 筆 · 雲端無變更（304）",
+                { CreatedNewGist: true } => $"已建立私人 Gist 並同步 {result.ActiveEntryCount} 筆",
+                { DiscoveredExistingGist: true } => $"已自動綁定私人 Gist 並同步 {result.ActiveEntryCount} 筆",
+                { PushedToRemote: true } => $"已批次推送並同步 {result.ActiveEntryCount} 筆",
+                _ => $"已從雲端拉取並同步 {result.ActiveEntryCount} 筆",
+            };
+            SetDictionarySyncStatus(summary);
+            return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _disposed)
+        {
+            return null;
+        }
+        catch (DictionarySyncException ex)
+        {
+            SetDictionarySyncStatus(ex.Kind.GetUserFacingSummary());
+            return null;
+        }
+        catch (Exception ex)
+        {
+            SetDictionarySyncStatus($"同步失敗（本機變更已安全保留）：{ex.Message}");
+            return null;
+        }
+        finally
+        {
+            IsDictionarySyncing = false;
+            OnPropertyChanged(nameof(IsDictionarySyncing));
+        }
+    }
+
+    public async Task<DictionarySyncResult?> RunScheduledDictionarySyncTickAsync(
+        CancellationToken cancellationToken = default)
+    {
+        if (_disposed
+            || !_settings.GistSyncEnabled
+            || !_isOnline
+            || _deps.DictionarySyncEngine is null
+            || _deps.GistTokenStore is null)
+        {
+            return null;
+        }
+
+        bool hasToken = await _deps.GistTokenStore.HasGistTokenAsync(cancellationToken);
+        if (HasGistToken != hasToken)
+        {
+            HasGistToken = hasToken;
+            OnPropertyChanged(nameof(HasGistToken));
+        }
+
+        if (!hasToken)
+        {
+            return null;
+        }
+
+        return await SyncDictionaryNowAsync(manual: false, cancellationToken);
+    }
+
     public Task UpdateSettingsAsync(AppSettings settings, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(settings);
         cancellationToken.ThrowIfCancellationRequested();
 
-        _settings = settings;
-        _deps.SettingsStore.Save(settings);
-        ApplySettingsInMemory(settings);
-        _deps.StartupRegistration?.SetEnabled(settings.LaunchAtStartup);
+        string? normalizedGistId = string.IsNullOrWhiteSpace(settings.GistId) ? null : settings.GistId.Trim();
+        int normalizedInterval = settings.GistSyncIntervalSeconds > 0 ? settings.GistSyncIntervalSeconds : 300;
+        bool gistIdChanged = !string.Equals(_settings.GistId, normalizedGistId, StringComparison.Ordinal);
+
+        AppSettings normalizedSettings = settings with
+        {
+            GistId = normalizedGistId,
+            GistLastETag = gistIdChanged ? null : settings.GistLastETag,
+            GistSyncIntervalSeconds = normalizedInterval,
+        };
+
+        _settings = normalizedSettings;
+        _deps.SettingsStore.Save(normalizedSettings);
+        ApplySettingsInMemory(normalizedSettings);
+        _deps.StartupRegistration?.SetEnabled(normalizedSettings.LaunchAtStartup);
         OnPropertyChanged(nameof(Settings));
         SetStatusMessage("設定已儲存並立即生效。");
         return Task.CompletedTask;
@@ -833,6 +1041,8 @@ public sealed class FlowmingoAppController : INotifyPropertyChanged, IDisposable
         }
 
         _disposed = true;
+        _disposeCts.Cancel();
+        _disposeCts.Dispose();
         _deps.AudioCapture.MeterUpdated -= OnAudioCaptureMeterUpdated;
         if (_deps.NetworkMonitor is not null)
         {
@@ -1109,6 +1319,25 @@ public sealed class FlowmingoAppController : INotifyPropertyChanged, IDisposable
         }
 
         OnPropertyChanged(nameof(WaveformLevels));
+    }
+
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Best-effort startup dictionary sync must never throw on background thread.")]
+    private async Task RunStartupDictionarySyncAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            _ = await RunScheduledDictionarySyncTickAsync(cancellationToken);
+        }
+        catch (Exception)
+        {
+            // Startup sync is strictly best-effort; pending local items stay safe in SQLite.
+        }
+    }
+
+    private void SetDictionarySyncStatus(string message)
+    {
+        DictionarySyncStatus = message;
+        OnPropertyChanged(nameof(DictionarySyncStatus));
     }
 
     private void SetStatusMessage(string message)

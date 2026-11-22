@@ -98,7 +98,17 @@ public interface IRecordingVault
         bool enabledOnly = false,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<DictionaryEntry>> GetAllDictionaryEntriesIncludingDeletedAsync(
+        CancellationToken cancellationToken = default);
+
+    Task<bool> HasPendingDictionarySyncAsync(CancellationToken cancellationToken = default);
+
     Task DeleteDictionaryEntryAsync(Guid id, CancellationToken cancellationToken = default);
+
+    Task DeleteDictionaryEntryAsync(
+        Guid id,
+        DateTimeOffset deletedAt,
+        CancellationToken cancellationToken = default);
 
     Task<string> ExportDictionaryJsonAsync(CancellationToken cancellationToken = default);
 

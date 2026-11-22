@@ -55,6 +55,7 @@ public sealed class SqliteRecordingVault : IRecordingVault, IDisposable
             enabled INTEGER NOT NULL DEFAULT 1,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
+            deleted_at INTEGER,
             sync_status TEXT NOT NULL DEFAULT 'localOnly'
         );
         """;
@@ -66,10 +67,18 @@ public sealed class SqliteRecordingVault : IRecordingVault, IDisposable
         + "OR LOWER(COALESCE(raw_transcript, '')) LIKE LOWER(@pattern)) "
         + "ORDER BY created_at DESC LIMIT @limit;";
 
+    private const string DictionaryColumns =
+        "id, term, hints, note, enabled, created_at, updated_at, deleted_at, sync_status";
+
     private const string QueryDictionarySql =
-        "SELECT id, term, hints, note, enabled, created_at, updated_at, sync_status "
+        "SELECT " + DictionaryColumns + " "
         + "FROM dictionary_entries "
-        + "WHERE (@enabledOnly = 0 OR enabled = 1) "
+        + "WHERE deleted_at IS NULL AND (@enabledOnly = 0 OR enabled = 1) "
+        + "ORDER BY created_at ASC;";
+
+    private const string QueryAllDictionaryIncludingDeletedSql =
+        "SELECT " + DictionaryColumns + " "
+        + "FROM dictionary_entries "
         + "ORDER BY created_at ASC;";
 
     private static readonly JsonSerializerOptions DictionaryJsonOptions = new()
@@ -487,8 +496,8 @@ public sealed class SqliteRecordingVault : IRecordingVault, IDisposable
         try
         {
             using SqliteCommand cmd = _connection.CreateCommand();
-            cmd.CommandText = """
-                SELECT id, term, hints, note, enabled, created_at, updated_at, sync_status
+            cmd.CommandText = $"""
+                SELECT {DictionaryColumns}
                 FROM dictionary_entries WHERE id = @id LIMIT 1;
                 """;
             cmd.Parameters.AddWithValue("@id", id.ToString("D"));
@@ -521,19 +530,86 @@ public sealed class SqliteRecordingVault : IRecordingVault, IDisposable
         }
     }
 
-    public async Task DeleteDictionaryEntryAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<DictionaryEntry>> GetAllDictionaryEntriesIncludingDeletedAsync(
+        CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken);
         try
         {
             using SqliteCommand cmd = _connection.CreateCommand();
-            cmd.CommandText = "DELETE FROM dictionary_entries WHERE id = @id;";
+            cmd.CommandText = QueryAllDictionaryIncludingDeletedSql;
+
+            List<DictionaryEntry> entries = [];
+            await using SqliteDataReader reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                entries.Add(DecodeDictionaryEntry(reader));
+            }
+
+            return entries;
+        }
+        catch (SqliteException ex)
+        {
+            throw new VaultException(VaultErrorKind.StatementFailed, $"SQLite dictionary query failed: {ex.Message}", ex);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<bool> HasPendingDictionarySyncAsync(CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            using SqliteCommand cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM dictionary_entries WHERE sync_status != @synced LIMIT 1);";
+            cmd.Parameters.AddWithValue("@synced", SyncStatus.Synced.ToWireValue());
+
+            object? scalar = await cmd.ExecuteScalarAsync(cancellationToken);
+            return Convert.ToInt32(scalar, CultureInfo.InvariantCulture) != 0;
+        }
+        catch (SqliteException ex)
+        {
+            throw new VaultException(VaultErrorKind.StatementFailed, $"SQLite pending sync query failed: {ex.Message}", ex);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public Task DeleteDictionaryEntryAsync(Guid id, CancellationToken cancellationToken = default) =>
+        DeleteDictionaryEntryAsync(id, DateTimeOffset.UtcNow, cancellationToken);
+
+    public async Task DeleteDictionaryEntryAsync(
+        Guid id,
+        DateTimeOffset deletedAt,
+        CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            long deletedAtMs = deletedAt.ToUnixTimeMilliseconds();
+            using SqliteCommand cmd = _connection.CreateCommand();
+            cmd.CommandText = """
+                UPDATE dictionary_entries
+                SET deleted_at = @deleted_at,
+                    updated_at = @updated_at,
+                    enabled = 0,
+                    sync_status = @sync_status
+                WHERE id = @id;
+                """;
             cmd.Parameters.AddWithValue("@id", id.ToString("D"));
+            cmd.Parameters.AddWithValue("@deleted_at", deletedAtMs);
+            cmd.Parameters.AddWithValue("@updated_at", deletedAtMs);
+            cmd.Parameters.AddWithValue("@sync_status", SyncStatus.PendingUpload.ToWireValue());
             await cmd.ExecuteNonQueryAsync(cancellationToken);
         }
         catch (SqliteException ex)
         {
-            throw new VaultException(VaultErrorKind.StatementFailed, $"SQLite delete failed: {ex.Message}", ex);
+            throw new VaultException(VaultErrorKind.StatementFailed, $"SQLite soft-delete failed: {ex.Message}", ex);
         }
         finally
         {
@@ -577,9 +653,15 @@ public sealed class SqliteRecordingVault : IRecordingVault, IDisposable
                 byTerm[entry.Term.Trim()] = entry;
             }
 
+            DateTimeOffset importNow = DateTimeOffset.UtcNow;
             int processed = 0;
             foreach (DictionaryEntry candidate in imported)
             {
+                if (candidate.DeletedAt.HasValue)
+                {
+                    continue;
+                }
+
                 string trimmedTerm = candidate.Term.Trim();
                 if (trimmedTerm.Length == 0)
                 {
@@ -594,6 +676,9 @@ public sealed class SqliteRecordingVault : IRecordingVault, IDisposable
                         Id = existingById.Id,
                         Term = trimmedTerm,
                         CreatedAt = existingById.CreatedAt,
+                        UpdatedAt = importNow,
+                        DeletedAt = null,
+                        SyncStatus = SyncStatus.PendingUpload,
                     };
                 }
                 else if (byTerm.TryGetValue(trimmedTerm, out DictionaryEntry? existingByTerm))
@@ -603,6 +688,9 @@ public sealed class SqliteRecordingVault : IRecordingVault, IDisposable
                         Id = existingByTerm.Id,
                         Term = trimmedTerm,
                         CreatedAt = existingByTerm.CreatedAt,
+                        UpdatedAt = importNow,
+                        DeletedAt = null,
+                        SyncStatus = SyncStatus.PendingUpload,
                     };
                 }
                 else
@@ -611,6 +699,9 @@ public sealed class SqliteRecordingVault : IRecordingVault, IDisposable
                     {
                         Id = candidate.Id == Guid.Empty ? Guid.NewGuid() : candidate.Id,
                         Term = trimmedTerm,
+                        UpdatedAt = importNow,
+                        DeletedAt = null,
+                        SyncStatus = SyncStatus.PendingUpload,
                     };
                 }
 
@@ -639,6 +730,34 @@ public sealed class SqliteRecordingVault : IRecordingVault, IDisposable
         using SqliteCommand cmd = connection.CreateCommand();
         cmd.CommandText = SchemaSetupSql;
         cmd.ExecuteNonQuery();
+
+        EnsureDictionaryDeletedAtColumn(connection);
+    }
+
+    private static void EnsureDictionaryDeletedAtColumn(SqliteConnection connection)
+    {
+        bool hasDeletedAt = false;
+        using (SqliteCommand infoCmd = connection.CreateCommand())
+        {
+            infoCmd.CommandText = "PRAGMA table_info(dictionary_entries);";
+            using SqliteDataReader reader = infoCmd.ExecuteReader();
+            while (reader.Read())
+            {
+                string colName = reader.GetString(1);
+                if (colName.Equals("deleted_at", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasDeletedAt = true;
+                    break;
+                }
+            }
+        }
+
+        if (!hasDeletedAt)
+        {
+            using SqliteCommand alterCmd = connection.CreateCommand();
+            alterCmd.CommandText = "ALTER TABLE dictionary_entries ADD COLUMN deleted_at INTEGER;";
+            alterCmd.ExecuteNonQuery();
+        }
     }
 
     private async Task InsertRecordingLockedAsync(RecordingRecord record, CancellationToken cancellationToken)
@@ -920,9 +1039,9 @@ public sealed class SqliteRecordingVault : IRecordingVault, IDisposable
             using SqliteCommand cmd = _connection.CreateCommand();
             cmd.CommandText = """
                 INSERT INTO dictionary_entries (
-                    id, term, hints, note, enabled, created_at, updated_at, sync_status
+                    id, term, hints, note, enabled, created_at, updated_at, deleted_at, sync_status
                 ) VALUES (
-                    @id, @term, @hints, @note, @enabled, @created_at, @updated_at, @sync_status
+                    @id, @term, @hints, @note, @enabled, @created_at, @updated_at, @deleted_at, @sync_status
                 )
                 ON CONFLICT(id) DO UPDATE SET
                     term = excluded.term,
@@ -930,6 +1049,7 @@ public sealed class SqliteRecordingVault : IRecordingVault, IDisposable
                     note = excluded.note,
                     enabled = excluded.enabled,
                     updated_at = excluded.updated_at,
+                    deleted_at = excluded.deleted_at,
                     sync_status = excluded.sync_status;
                 """;
             cmd.Parameters.AddWithValue("@id", entry.Id.ToString("D"));
@@ -939,6 +1059,7 @@ public sealed class SqliteRecordingVault : IRecordingVault, IDisposable
             cmd.Parameters.AddWithValue("@enabled", entry.Enabled ? 1 : 0);
             cmd.Parameters.AddWithValue("@created_at", entry.CreatedAt.ToUnixTimeMilliseconds());
             cmd.Parameters.AddWithValue("@updated_at", entry.UpdatedAt.ToUnixTimeMilliseconds());
+            cmd.Parameters.AddWithValue("@deleted_at", entry.DeletedAt.HasValue ? entry.DeletedAt.Value.ToUnixTimeMilliseconds() : DBNull.Value);
             cmd.Parameters.AddWithValue("@sync_status", entry.SyncStatus.ToWireValue());
             await cmd.ExecuteNonQueryAsync(cancellationToken);
         }
@@ -1043,7 +1164,8 @@ public sealed class SqliteRecordingVault : IRecordingVault, IDisposable
             Enabled = reader.GetInt32(4) != 0,
             CreatedAt = DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(5)),
             UpdatedAt = DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(6)),
-            SyncStatus = FlowmingoEnumExtensions.ParseSyncStatus(reader.GetString(7)) ?? SyncStatus.LocalOnly,
+            DeletedAt = reader.IsDBNull(7) ? null : DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(7)),
+            SyncStatus = FlowmingoEnumExtensions.ParseSyncStatus(reader.GetString(8)) ?? SyncStatus.LocalOnly,
         };
 
     private static string[] DecodeStringList(string? raw)

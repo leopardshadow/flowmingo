@@ -28,6 +28,8 @@ struct DictionarySettingsTab: View {
                 .buttonStyle(.borderedProminent)
             }
 
+            DictionarySyncCardView(appState: appState)
+
             if let statusBanner {
                 Text(statusBanner)
                     .font(.caption)

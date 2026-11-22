@@ -43,7 +43,7 @@ public static class PromptBuilder
         List<string> lines = [];
         foreach (DictionaryEntry entry in entries)
         {
-            if (!entry.Enabled)
+            if (!entry.Enabled || entry.DeletedAt.HasValue)
             {
                 continue;
             }

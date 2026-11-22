@@ -6,7 +6,7 @@ public struct PromptBuilder: Sendable {
 
     public func formatPersonalDictionary(_ entries: [DictionaryEntry]) -> String {
         let lines: [String] = entries.compactMap { entry in
-            guard entry.enabled else {
+            guard entry.enabled, entry.deletedAt == nil else {
                 return nil
             }
             let term = entry.term.trimmingCharacters(in: .whitespacesAndNewlines)

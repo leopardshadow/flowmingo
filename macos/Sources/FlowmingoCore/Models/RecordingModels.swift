@@ -161,6 +161,7 @@ public struct DictionaryEntry: Identifiable, Codable, Sendable, Equatable {
     public var enabled: Bool
     public var createdAt: Date
     public var updatedAt: Date
+    public var deletedAt: Date?
     public var syncStatus: SyncStatus
 
     public init(
@@ -171,6 +172,7 @@ public struct DictionaryEntry: Identifiable, Codable, Sendable, Equatable {
         enabled: Bool = true,
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
+        deletedAt: Date? = nil,
         syncStatus: SyncStatus = .localOnly
     ) {
         self.id = id
@@ -180,6 +182,7 @@ public struct DictionaryEntry: Identifiable, Codable, Sendable, Equatable {
         self.enabled = enabled
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
         self.syncStatus = syncStatus
     }
 }
