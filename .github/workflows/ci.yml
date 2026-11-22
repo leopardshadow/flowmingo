@@ -105,3 +105,11 @@ jobs:
         run: |
           bash -n android/scripts/build-apk.sh
           bash -n android/scripts/run-live-e2e.sh
+
+      - name: Upload Android Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flowmingo-android-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
