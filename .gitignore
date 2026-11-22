@@ -14,3 +14,9 @@ dist/
 *.sqlite-wal
 *.sqlite-shm
 .env
+.gradle/
+android/**/build/
+local.properties
+*.apk
+*.aab
+*.wav

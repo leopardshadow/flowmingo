@@ -64,3 +64,44 @@ jobs:
       - name: Run FlowmingoCore tests
         working-directory: macos
         run: swift test
+
+  android-build-test-lint:
+    name: Ubuntu (Android Build + Core/Robolectric Tests + Lint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run ktlintCheck (all modules)
+        working-directory: android
+        run: ./gradlew ktlintCheck -PincludeAndroidApp=true
+
+      - name: Run :core JUnit 5 tests (including 200x stress E2E)
+        working-directory: android
+        run: ./gradlew :core:test -PincludeAndroidApp=true
+
+      - name: Run :app Robolectric unit & E2E tests
+        working-directory: android
+        run: ./gradlew :app:testDebugUnitTest -PincludeAndroidApp=true
+
+      - name: Assemble Android Debug APK
+        working-directory: android
+        run: ./gradlew :app:assembleDebug -PincludeAndroidApp=true
+
+      - name: Run Android Lint (strict)
+        working-directory: android
+        run: ./gradlew :app:lintDebug -PincludeAndroidApp=true
+
+      - name: Validate Android shell scripts syntax
+        run: |
+          bash -n android/scripts/build-apk.sh
+          bash -n android/scripts/run-live-e2e.sh

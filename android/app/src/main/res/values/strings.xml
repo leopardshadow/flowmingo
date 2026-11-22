@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Flowmingo</string>
+    <string name="ime_name">Flowmingo 語音輸入</string>
+    <string name="ime_subtype_zh_tw">繁體中文（台灣）語音</string>
+    <string name="ime_subtype_en_us">English (US) Voice</string>
+    <string name="channel_recording_name">錄音狀態</string>
+    <string name="channel_recording_description">顯示 Flowmingo 前景麥克風錄音狀態以防止系統中斷錄音</string>
+    <string name="channel_results_name">轉錄補送通知</string>
+    <string name="channel_results_description">背景重試完成或無輸入框時提供一鍵複製通知</string>
+</resources>

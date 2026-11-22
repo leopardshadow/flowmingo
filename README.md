@@ -9,7 +9,7 @@ AI 語音輸入與書面整理工具（類 Typeless 體驗），以**零遺失�
 | 平台 | 狀態 | 技術棧 | 實作計畫 |
 | :--- | :---: | :--- | :--- |
 | **macOS（Apple Silicon, 15+）** | 已完成 MVP + CI 全綠 | 原生 Swift 6 / SwiftUI / CoreAudio / SQLite WAL | [docs/implementation-plan.md](docs/implementation-plan.md) |
-| **Android（API 26+）** | 開發中 | 原生 Kotlin / Jetpack Compose / Voice IME / SQLite WAL | [docs/android-implementation-plan.md](docs/android-implementation-plan.md) |
+| **Android（API 26+）** | 已完成 MVP | 原生 Kotlin / Jetpack Compose / Voice IME / SQLite WAL | [docs/android-implementation-plan.md](docs/android-implementation-plan.md) |
 | **Windows** | 規劃中 | 沿用 `shared-spec/` | 待規劃 |
 
 ---
@@ -88,12 +88,41 @@ swiftlint lint --strict --no-cache --config .swiftlint.yml
 
 ---
 
-## Android 快速上手（規劃與建置）
+## Android 快速上手（API 26+ / Android 8.0+）
 
-詳細設計見 [docs/android-implementation-plan.md](docs/android-implementation-plan.md)。
+詳細架構與零遺失設計見 [docs/android-implementation-plan.md](docs/android-implementation-plan.md)。
+
+### 1. 一鍵編譯 Debug APK 並透過 `adb` 安裝
+
+```bash
+./android/scripts/build-apk.sh
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+安裝完成後開啟 Flowmingo App：
+1. 至 **設定與權限** 填入 Gemini API Key（以 Android Keystore AES-256-GCM 加密儲存）並點 **測試連線**。
+2. 授予 **麥克風** 與 **通知** 權限，點 **啟用語音鍵盤** 開啟「Flowmingo 語音輸入」。
+3. 在 LINE / Slack / Gmail / Chrome 任一輸入框點選鍵盤切換鈕切至 **Flowmingo 語音輸入**，單擊錄音鍵開始、再單擊結束即可自動整理並輸入文字。
+
+### 2. 免手機實打真實 Gemini API 冒煙測試（Live E2E）
+
+直接透過 `:core:runLiveE2E` 在本機 JVM 驗證真實錄音檔 / 合成 WAV → Gemini API → SQLite WAL 全鏈路（不需連接 Android 手機）：
+
+```bash
+GEMINI_API_KEY="你的_GEMINI_API_KEY" ./android/scripts/run-live-e2e.sh
+
+# 選用：指定自訂 .wav/.m4a 音檔或切換模型
+GEMINI_API_KEY="你的_GEMINI_API_KEY" \
+  FLOWMINGO_E2E_AUDIO="/path/to/sample.wav" \
+  GEMINI_MODEL="gemini-3.8-flash" \
+  ./android/scripts/run-live-e2e.sh
+```
+
+### 3. 完整單元測試、Robolectric E2E、APK 打包與 Lint
 
 ```bash
 cd android
-./gradlew :core:test ktlintCheck
+./gradlew ktlintCheck
+./gradlew :core:test
 ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 ```
