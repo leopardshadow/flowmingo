@@ -68,6 +68,8 @@ jobs:
   android-build-test-lint:
     name: Ubuntu (Android Build + Core/Robolectric Tests + Lint)
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -113,3 +115,18 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish direct-download Android Preview APK Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk /tmp/flowmingo-android-debug.apk
+          if gh release view android-preview >/dev/null 2>&1; then
+            gh release upload android-preview /tmp/flowmingo-android-debug.apk --clobber
+          else
+            gh release create android-preview /tmp/flowmingo-android-debug.apk \
+              --prerelease \
+              --title "Flowmingo Android Preview (Latest)" \
+              --notes "Latest Flowmingo Android MVP Preview Debug APK (Android 8.0+ / API 26+). Tap flowmingo-android-debug.apk on your Android phone to download and install directly."
+          fi
