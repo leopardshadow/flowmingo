@@ -1,69 +1,99 @@
 # Flowmingo
 
-AI 語音輸入與書面整理工具（類 Typeless 體驗），優先打造 **macOS（Apple Silicon）原生版本**，並預留跨平台規格以逐步擴展至 Android 與 Windows。
+AI 語音輸入與書面整理工具（類 Typeless 體驗），以**零遺失錄音（Zero Audio Loss）**、**極速準確的中英夾雜書面整理**與**跨平台一致規格**為核心，依序支援 **macOS → Android → Windows**。
 
-## 核心特色（macOS MVP）
+---
 
-- **`Right Option (⌥)` 單擊開關錄製**：按一下開始、再按一下結束，具備組合鍵防誤觸與 Pre-roll 首字不裁切緩衝。
-- **零遺失錄音保證（Zero Audio Loss）**：邊錄邊寫入 `.caf` 音檔 + SQLite WAL 交易保護 + 啟動 Crash Recovery，即使斷網、API 異常或程式崩潰也不會遺失任何錄音。
-- **主動重試引擎**：網路中斷或 API 暫時錯誤時即時告知原因，並自動指數退避重試與斷網恢復補送。
-- **明確錄音狀態與無聲警示**：浮動 HUD 顯示紅點、即時音量波形、目前麥克風名稱，連續 3 秒偵測不到聲音立刻警示。
-- **智慧貼上與無輸入框複製卡片**：游標在輸入框時自動無痕貼上並還原原剪貼簿；不在輸入框時彈出輕量卡片一鍵複製。
-- **繁體中文 + 英文夾雜精煉整理**：中英自動加半形空白、全形中文標點、去除贅字與口誤自改，並在歷史紀錄同時保留「潤飾後文字」與「原始逐字稿」對照。
+## 平台進度總覽
 
-## 文件與規格
+| 平台 | 狀態 | 技術棧 | 實作計畫 |
+| :--- | :---: | :--- | :--- |
+| **macOS（Apple Silicon, 15+）** | 已完成 MVP + CI 全綠 | 原生 Swift 6 / SwiftUI / CoreAudio / SQLite WAL | [docs/implementation-plan.md](docs/implementation-plan.md) |
+| **Android（API 26+）** | 開發中 | 原生 Kotlin / Jetpack Compose / Voice IME / SQLite WAL | [docs/android-implementation-plan.md](docs/android-implementation-plan.md) |
+| **Windows** | 規劃中 | 沿用 `shared-spec/` | 待規劃 |
 
-- 實作計畫：[docs/implementation-plan.md](docs/implementation-plan.md)
-- 跨平台共用規格（`shared-spec/`）：
-  - [shared-spec/state-machine.md](shared-spec/state-machine.md) — 零遺失狀態機、重試排程與互動契約
-  - [shared-spec/prompts/dictation-zh-tw-en.md](shared-spec/prompts/dictation-zh-tw-en.md) — AI 潤飾 Prompt 與雙軌 JSON 輸出規格
-  - [shared-spec/schemas/recording.schema.json](shared-spec/schemas/recording.schema.json) — 錄音與歷史紀錄資料結構
-  - [shared-spec/schemas/dictionary.schema.json](shared-spec/schemas/dictionary.schema.json) — 個人字典資料結構
+---
 
-## macOS 建置與執行（Apple Silicon / macOS 15+）
+## 核心特性（全平台共用規格）
 
-只需要 **Xcode Command Line Tools**（`xcode-select --install`）或完整 **Xcode** 即可編譯與打包，不需手動設定 `.xcodeproj`。
+- **零遺失錄音保證（Zero Audio Loss）**：邊錄邊串流寫入崩潰安全音檔 + SQLite WAL（`synchronous = FULL`）交易保護 + 啟動 Crash Recovery 與孤兒音檔救援，即使斷網、API 異常或 App 強制中止也不遺失任何錄音。
+- **明確錄音狀態與 3 秒無聲警示**：錄音中即時顯示紅點、計時、動態音量波形與目前麥克風名稱；連續 3 秒低於 `-55 dBFS` 立即警告並提供快速切換輸入源。
+- **主動重試引擎**：斷網、Timeout、HTTP 429/5xx 時明確回報狀態，背景指數退避（`2s → 5s → 15s → 30s → 60s`）+ 網路恢復自動補送；補送完成寫入歷史紀錄並通知複製，**絕不亂自動貼上**。
+- **取消防呆（2 秒分流）**：錄音 `< 2 秒` 取消視為誤觸自動清理；`>= 2 秒` 取消自動保留音檔入歷史紀錄，隨時一鍵「轉成文字」。
+- **繁體中文 + 英文夾雜精煉整理**：Single-Pass Gemini 多模態直出（預設 `gemini-3.5-flash-lite`），中英自動加半形空白、全形中文標點、去除贅字與口誤自改，並在歷史紀錄同時保留 **「潤飾後文字」與「原始逐字稿」對照**，支援搜尋、播放、重試與手動刪除（僅刪音檔或刪整筆）。
+
+---
+
+## 專案結構與跨平台共用規格
+
+```text
+flowmingo/
+├── docs/
+│   ├── implementation-plan.md          # macOS 實作計畫
+│   └── android-implementation-plan.md  # Android 實作計畫
+├── shared-spec/                        # 跨平台單一事實來源（macOS / Android / Windows 共用）
+│   ├── prompts/dictation-zh-tw-en.md   # System Prompt 與 Structured JSON Output 契約
+│   ├── schemas/recording.schema.json   # 錄音歷史紀錄 JSON Schema
+│   ├── schemas/dictionary.schema.json  # 個人字典 JSON Schema
+│   └── state-machine.md                # 零遺失狀態機、重試排程與互動契約
+├── macos/                              # macOS 原生 SwiftPM 專案（FlowmingoCore / FlowmingoMacKit / FlowmingoMac / FlowmingoLiveE2E）
+└── android/                            # Android 原生 Gradle 專案（:core / :app）
+```
+
+---
+
+## macOS 快速上手（Apple Silicon / macOS 15+）
+
+只需安裝 **Apple Command Line Tools**（`xcode-select --install`），**不需安裝完整版 Xcode** 即可編譯打包與執行實機 E2E。
 
 ### 1. 一鍵打包並啟動 `Flowmingo.app`
 
-```bash
+```zsh
 ./macos/scripts/build-app.sh
 open macos/build/Flowmingo.app
 ```
 
+> 啟動後為 Menu Bar 常駐程式（Dock 不會出現圖示），請點**螢幕右上角選單列的麥克風圖示**開啟選單。
+
 ### 2. 初次設定
 
-1. 點擊選單列麥克風圖示 → **設定與個人字典...**
-2. 在 **一般設定** 填入 Gemini API Key（將加密儲存於 macOS Keychain）並點擊 **測試連線**。
-3. 在 **權限與引導** 授予 **麥克風**、**輔助使用（Accessibility）** 與 **輸入監控（Input Monitoring）** 權限。
-4. 單擊 **Right Option (`⌥`)** 開始錄音，再單擊一次結束並自動整理貼上（錄音中按 `Esc` 取消）。
+1. 點選單列圖示 → **設定與個人字典...**
+2. **一般設定**：填入 Gemini API Key（安全儲存於 macOS Keychain；新專案預設 `gemini-3.5-flash-lite`）並點 **測試連線**。
+3. **權限與引導**：開啟 **麥克風**、**輔助使用（Accessibility）**、**輸入監控（Input Monitoring）**，完成後從選單列結束並重開一次 App。
+4. 在任何 App 單擊 **`Right Option (⌥)`** 開始錄音，再單擊一次結束並自動整理貼上（不在輸入框時會彈出複製卡片；錄音中按 `Esc` 取消）。
 
-### 3. 開發測試與 Lint
+### 3. 免 Xcode 實機 Gemini E2E 冒煙測試
 
-```bash
-cd macos
-swift test
-swiftlint lint --strict --no-cache --config .swiftlint.yml
-```
+透過獨立 CLI `FlowmingoLiveE2E`（零 `XCTest` 依賴），用 `/usr/bin/say` 合成真實語音 `.caf` → `MacAudioCompressor` 壓成 `.m4a` → 真打 Gemini API → 寫入 SQLite 並回報耗時與雙軌結果：
 
-## E2E 測試與實機驗證
-
-Flowmingo 具備三層端對端（E2E）測試架構，會在每次 `swift test` 與 GitHub Actions `macos-15` CI 自動驗證：
-
-1. **Layer 1 — 跨平台 Core 全鏈路 E2E**（`FlowmingoCoreTests/EndToEndPipelineTests.swift`）：串聯真實 `SQLiteRecordingVault`、`PromptBuilder`、`GeminiAudioProvider`、`DictationCoordinator`、`HotkeyStateMachine`、`SilentMicWatchdog` 與 `ProactiveRetryPolicy`，涵蓋個人字典、Gemini 2.5 Flash `thought` 過濾、跨重啟 Crash Recovery 及 200 次混合壓力零遺失驗證。
-2. **Layer 2 — macOS 系統層 E2E**（`FlowmingoMacTests/`）：於 macOS 實機／CI 執行真實 `AVAudioFile` 16kHz PCM `.caf` 合成、`MacAudioCompressor` AAC `.m4a` 轉檔驗證、安全音檔替換與 `PreRollRingBuffer` 測試。
-3. **Layer 3 — 真實語音 + Live Gemini API 實機煙霧測試**（`LiveGeminiE2ETests.swift`）：在未設定 `GEMINI_API_KEY` 時自動 `XCTSkip`（保持 CI 全綠）；於本機 Mac 執行下列指令即可透過 `/usr/bin/say`（或自訂音檔）跑完整真實 API 流程：
-
-```bash
+```zsh
 GEMINI_API_KEY="你的_GEMINI_API_KEY" ./macos/scripts/run-live-e2e.sh
 
-# 選用：改用自己的錄音檔或指定模型
+# 選用：指定自訂錄音檔或切換模型
 GEMINI_API_KEY="你的_GEMINI_API_KEY" \
   FLOWMINGO_E2E_AUDIO="/path/to/sample.caf" \
-  GEMINI_MODEL="gemini-2.5-flash" \
+  GEMINI_MODEL="gemini-3.8-flash" \
   ./macos/scripts/run-live-e2e.sh
 ```
 
-### App 圖示（`AppIcon.icns`）自動封裝
+### 4. 完整開發測試、Lint 與自訂 Logo
 
-待正式 Logo 定案後，只需將 `1024×1024` 的 PNG 放置於 `macos/Resources/AppIcon.png`，再執行 `./macos/scripts/build-app.sh`，腳本即會透過 `sips` 與 `iconutil` 自動產生 `AppIcon.icns` 並寫入 `Info.plist`（尚未放置時會安全略過，不影響建置）。
+```zsh
+# 單元 + 全鏈路 E2E 測試（需完整 Xcode 或 Linux Swift 6）
+cd macos && swift test
+swiftlint lint --strict --no-cache --config .swiftlint.yml
+```
+
+- **App 圖示（`AppIcon.icns`）自動封裝**：將 `1024×1024` 的 PNG 放於 `macos/Resources/AppIcon.png`，重跑 `./macos/scripts/build-app.sh` 即會透過 `sips` + `iconutil` 自動打包 `AppIcon.icns`。
+
+---
+
+## Android 快速上手（規劃與建置）
+
+詳細設計見 [docs/android-implementation-plan.md](docs/android-implementation-plan.md)。
+
+```bash
+cd android
+./gradlew :core:test ktlintCheck
+./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+```
