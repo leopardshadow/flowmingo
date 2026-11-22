@@ -1,0 +1,19 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest-all</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <Deterministic>true</Deterministic>
+    <!-- Suppress genuinely noisy rules while preserving correctness, nullability, disposal, security, and design analyzers -->
+    <!-- CA1014: Mark assemblies with CLSCompliantAttribute -->
+    <!-- CA1303: Do not pass literals as localized parameters -->
+    <!-- CA1515: Consider making public types internal (Core types are intentionally public API) -->
+    <!-- CA1848: Use LoggerMessage delegates -->
+    <!-- CA2007: Do not directly await a Task without ConfigureAwait -->
+    <NoWarn>$(NoWarn);CA1014;CA1303;CA1515;CA1848;CA2007</NoWarn>
+  </PropertyGroup>
+</Project>

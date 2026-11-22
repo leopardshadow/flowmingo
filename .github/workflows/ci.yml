@@ -130,3 +130,90 @@ jobs:
               --title "Flowmingo Android Preview (Latest)" \
               --notes "Latest Flowmingo Android MVP Preview Debug APK (Android 8.0+ / API 26+). Tap flowmingo-android-debug.apk on your Android phone to download and install directly."
           fi
+
+  windows-build-test-lint:
+    name: Windows (.NET 8 Build + Core/Win E2E Tests + Strict Lint + Portable EXE)
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Verify .NET toolchain
+        run: dotnet --info
+
+      - name: Validate Windows shell script syntax
+        shell: bash
+        run: bash -n windows/scripts/run-live-e2e.sh
+
+      - name: Restore solution dependencies
+        working-directory: windows
+        run: dotnet restore Flowmingo.sln
+
+      - name: Run dotnet format (strict zero-diff check)
+        working-directory: windows
+        run: dotnet format Flowmingo.sln --no-restore --verify-no-changes
+
+      - name: Build Flowmingo Windows solution (TreatWarningsAsErrors + latest-all analyzers)
+        working-directory: windows
+        run: dotnet build Flowmingo.sln --configuration Release --no-restore
+
+      - name: Run Layer 1 (Core + 200x Stress) & Layer 2 (WinKit E2E) tests
+        working-directory: windows
+        run: dotnet test Flowmingo.sln --configuration Release --no-build --verbosity normal
+
+      - name: Publish self-contained single-file portable EXEs (win-x64 & win-arm64)
+        shell: pwsh
+        run: |
+          ./windows/scripts/build-win.ps1 -All -SkipTests
+          Copy-Item windows/dist/win-x64/Flowmingo.exe windows/dist/Flowmingo-win-x64.exe -Force
+          Copy-Item windows/dist/win-arm64/Flowmingo.exe windows/dist/Flowmingo-win-arm64.exe -Force
+
+      - name: Upload Windows win-x64 portable EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flowmingo-windows-win-x64
+          path: windows/dist/Flowmingo-win-x64.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Windows win-arm64 portable EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flowmingo-windows-win-arm64
+          path: windows/dist/Flowmingo-win-arm64.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish direct-download Windows Preview EXE Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $assets = @("windows/dist/Flowmingo-win-x64.exe", "windows/dist/Flowmingo-win-arm64.exe")
+          $prevErrorPref = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          gh release view windows-preview *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevErrorPref
+
+          if ($exists) {
+            gh release upload windows-preview @assets --clobber
+          } else {
+            gh release create windows-preview @assets `
+              --prerelease `
+              --title "Flowmingo Windows Preview (Latest)" `
+              --notes "Latest Flowmingo Windows MVP self-contained portable executables (Windows 10 1903+ / Windows 11). Download Flowmingo-win-x64.exe (standard PC) or Flowmingo-win-arm64.exe (ARM PC / Apple Silicon VM) and double-click to run — no .NET runtime required."
+          }
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+

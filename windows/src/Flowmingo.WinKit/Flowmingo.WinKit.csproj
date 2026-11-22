@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>Flowmingo.WinKit</RootNamespace>
+    <AssemblyName>Flowmingo.WinKit</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Flowmingo.Core\Flowmingo.Core.csproj" />
+  </ItemGroup>
+</Project>

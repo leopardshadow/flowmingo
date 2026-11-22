@@ -1,0 +1,315 @@
+<Window x:Class="Flowmingo.Win.UI.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Flowmingo — 設定與個人字典"
+        Width="740"
+        Height="580"
+        MinWidth="640"
+        MinHeight="480"
+        WindowStartupLocation="CenterScreen"
+        Background="#F8FAFC">
+  <TabControl Margin="12" Background="White">
+    <!-- Tab 1: General Settings -->
+    <TabItem Header="一般設定">
+      <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16">
+        <StackPanel Orientation="Vertical" MaxWidth="660">
+          <TextBlock Text="Gemini API 設定"
+                     FontSize="15"
+                     FontWeight="SemiBold"
+                     Foreground="#0F172A"
+                     Margin="0,0,0,8" />
+
+          <TextBlock Text="Gemini API Key（使用 Windows DPAPI 目前使用者加密儲存）"
+                     FontSize="12"
+                     Foreground="#475569"
+                     Margin="0,0,0,4" />
+          <DockPanel Margin="0,0,0,8">
+            <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+              <Button x:Name="SaveApiKeyButton"
+                      Content="儲存金鑰"
+                      Padding="12,5"
+                      Margin="8,0,6,0"
+                      Click="OnSaveApiKeyClick" />
+              <Button x:Name="TestConnectionButton"
+                      Content="測試連線"
+                      Padding="12,5"
+                      Background="#EC4899"
+                      Foreground="White"
+                      FontWeight="SemiBold"
+                      BorderThickness="0"
+                      Click="OnTestConnectionClick" />
+            </StackPanel>
+            <PasswordBox x:Name="ApiKeyPasswordBox"
+                         Padding="8,5"
+                         VerticalContentAlignment="Center" />
+          </DockPanel>
+
+          <TextBlock x:Name="ConnectionStatusText"
+                     FontSize="12"
+                     Foreground="#475569"
+                     TextWrapping="Wrap"
+                     Margin="0,0,0,14" />
+
+          <TextBlock Text="AI 模型（預設 gemini-3.5-flash-lite，支援直接輸入自訂模型名稱）"
+                     FontSize="12"
+                     Foreground="#475569"
+                     Margin="0,0,0,4" />
+          <ComboBox x:Name="ModelComboBox"
+                    IsEditable="True"
+                    Padding="8,5"
+                    Margin="0,0,0,14" />
+
+          <Separator Margin="0,4,0,14" />
+
+          <TextBlock Text="全域快捷鍵與麥克風"
+                     FontSize="15"
+                     FontWeight="SemiBold"
+                     Foreground="#0F172A"
+                     Margin="0,0,0,8" />
+
+          <TextBlock Text="觸發快捷鍵（單擊開關錄音；錄音中按 Esc 取消）"
+                     FontSize="12"
+                     Foreground="#475569"
+                     Margin="0,0,0,4" />
+          <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+            <RadioButton x:Name="TriggerRightAltRadio"
+                         Content="Right Alt 單擊（預設）"
+                         GroupName="TriggerKeyGroup"
+                         IsChecked="True"
+                         Margin="0,0,16,0"
+                         Checked="OnTriggerPresetChanged" />
+            <RadioButton x:Name="TriggerRightCtrlRadio"
+                         Content="Right Ctrl 單擊"
+                         GroupName="TriggerKeyGroup"
+                         Margin="0,0,16,0"
+                         Checked="OnTriggerPresetChanged" />
+            <RadioButton x:Name="TriggerCustomRadio"
+                         Content="自訂 VK Code (Hex)"
+                         GroupName="TriggerKeyGroup"
+                         Checked="OnTriggerPresetChanged" />
+            <TextBox x:Name="CustomVkTextBox"
+                     Width="80"
+                     Margin="8,0,0,0"
+                     Padding="6,3"
+                     Text="0x7C"
+                     IsEnabled="False"
+                     ToolTip="例如 0x7C (F13) 或 0x91 (Scroll Lock)" />
+          </StackPanel>
+
+          <TextBlock Text="預設麥克風輸入裝置"
+                     FontSize="12"
+                     Foreground="#475569"
+                     Margin="0,0,0,4" />
+          <ComboBox x:Name="DefaultMicComboBox"
+                    DisplayMemberPath="Name"
+                    Padding="8,5"
+                    Margin="0,0,0,12" />
+
+          <CheckBox x:Name="LaunchAtStartupCheckBox"
+                    Content="登入 Windows 時自動啟動 Flowmingo"
+                    Margin="0,0,0,8" />
+          <CheckBox x:Name="RestoreClipboardCheckBox"
+                    Content="自動貼上完成後還原原本的剪貼簿內容"
+                    IsChecked="True"
+                    Margin="0,0,0,8" />
+          <CheckBox x:Name="DisableThinkingCheckBox"
+                    Content="關閉模型思考模式（低延遲口述推薦）"
+                    IsChecked="True"
+                    Margin="0,0,0,16" />
+
+          <StackPanel Orientation="Horizontal">
+            <Button x:Name="SaveGeneralSettingsButton"
+                    Content="儲存一般設定"
+                    Padding="16,6"
+                    Background="#0F172A"
+                    Foreground="White"
+                    FontWeight="SemiBold"
+                    BorderThickness="0"
+                    Click="OnSaveGeneralSettingsClick" />
+            <TextBlock x:Name="GeneralSettingsStatusText"
+                       VerticalAlignment="Center"
+                       Margin="12,0,0,0"
+                       FontSize="12"
+                       Foreground="#166534" />
+          </StackPanel>
+        </StackPanel>
+      </ScrollViewer>
+    </TabItem>
+
+    <!-- Tab 2: Personal Dictionary -->
+    <TabItem Header="個人字典">
+      <DockPanel Margin="14" LastChildFill="True">
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+          <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+            <Button Content="匯入 JSON"
+                    Padding="10,4"
+                    Margin="0,0,6,0"
+                    Click="OnImportDictionaryClick" />
+            <Button Content="匯出 JSON"
+                    Padding="10,4"
+                    Click="OnExportDictionaryClick" />
+          </StackPanel>
+          <TextBlock Text="專有名詞、常見聽錯別名與語境備註"
+                     FontSize="14"
+                     FontWeight="SemiBold"
+                     VerticalAlignment="Center" />
+        </DockPanel>
+
+        <!-- Editor Form -->
+        <Border DockPanel.Dock="Bottom"
+                Background="#F8FAFC"
+                BorderBrush="#E2E8F0"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="12"
+                Margin="0,10,0,0">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="12" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,0,8">
+              <TextBlock Text="標準拼法（term）" FontSize="11" Foreground="#475569" />
+              <TextBox x:Name="DictTermTextBox" Padding="6,4" Margin="0,2,0,0" />
+            </StackPanel>
+
+            <StackPanel Grid.Row="0" Grid.Column="2" Margin="0,0,0,8">
+              <TextBlock Text="常見別名（支援 , ， 、 分隔）" FontSize="11" Foreground="#475569" />
+              <TextBox x:Name="DictAliasesTextBox" Padding="6,4" Margin="0,2,0,0" />
+            </StackPanel>
+
+            <StackPanel Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="3" Margin="0,0,0,8">
+              <TextBlock Text="語境備註（選填）" FontSize="11" Foreground="#475569" />
+              <TextBox x:Name="DictNoteTextBox" Padding="6,4" Margin="0,2,0,0" />
+            </StackPanel>
+
+            <DockPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3">
+              <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                <Button Content="清除表單"
+                        Padding="10,4"
+                        Margin="0,0,6,0"
+                        Click="OnClearDictionaryFormClick" />
+                <Button x:Name="SaveDictEntryButton"
+                        Content="新增 / 更新詞條"
+                        Padding="12,4"
+                        Background="#EC4899"
+                        Foreground="White"
+                        FontWeight="SemiBold"
+                        BorderThickness="0"
+                        Click="OnSaveDictionaryEntryClick" />
+              </StackPanel>
+              <CheckBox x:Name="DictEnabledCheckBox"
+                        Content="啟用此詞條"
+                        IsChecked="True"
+                        VerticalAlignment="Center" />
+            </DockPanel>
+          </Grid>
+        </Border>
+
+        <TextBlock x:Name="DictStatusText"
+                   DockPanel.Dock="Bottom"
+                   FontSize="12"
+                   Foreground="#475569"
+                   Margin="0,6,0,0" />
+
+        <!-- Dictionary Entry List -->
+        <ListBox x:Name="DictionaryListBox"
+                 BorderBrush="#E2E8F0"
+                 BorderThickness="1"
+                 HorizontalContentAlignment="Stretch"
+                 SelectionChanged="OnDictionarySelectionChanged">
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <DockPanel Margin="4">
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+                  <Button Content="刪除"
+                          Tag="{Binding Id}"
+                          Padding="8,2"
+                          Click="OnDeleteDictionaryEntryClick" />
+                </StackPanel>
+                <CheckBox DockPanel.Dock="Left"
+                          IsChecked="{Binding Enabled, Mode=OneWay}"
+                          Tag="{Binding Id}"
+                          VerticalAlignment="Center"
+                          Margin="0,0,8,0"
+                          Click="OnToggleDictionaryEnabledClick" />
+                <StackPanel Orientation="Vertical">
+                  <TextBlock Text="{Binding Term}" FontWeight="SemiBold" FontSize="13" />
+                  <TextBlock Text="{Binding AliasesDisplay}" FontSize="11" Foreground="#64748B" />
+                  <TextBlock Text="{Binding Note}" FontSize="11" Foreground="#94A3B8" />
+                </StackPanel>
+              </DockPanel>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </DockPanel>
+    </TabItem>
+
+    <!-- Tab 3: Status & Diagnostics -->
+    <TabItem Header="狀態與診斷">
+      <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16">
+        <StackPanel Orientation="Vertical" MaxWidth="660">
+          <TextBlock Text="裝置與系統狀態"
+                     FontSize="15"
+                     FontWeight="SemiBold"
+                     Foreground="#0F172A"
+                     Margin="0,0,0,8" />
+
+          <TextBlock x:Name="HotkeyDiagnosticsText"
+                     FontSize="12"
+                     Foreground="#334155"
+                     Margin="0,0,0,6" />
+          <TextBlock x:Name="StorageDiagnosticsText"
+                     FontSize="12"
+                     Foreground="#334155"
+                     Margin="0,0,0,10" />
+
+          <DockPanel Margin="0,0,0,6">
+            <Button Content="重新偵測麥克風"
+                    DockPanel.Dock="Right"
+                    Padding="10,4"
+                    Click="OnRescanMicsClick" />
+            <TextBlock Text="已偵測的麥克風清單"
+                       FontWeight="SemiBold"
+                       VerticalAlignment="Center" />
+          </DockPanel>
+          <ListBox x:Name="DiagnosticsMicListBox"
+                   Height="110"
+                   DisplayMemberPath="Name"
+                   Margin="0,0,0,14" />
+
+          <Border Background="#FFFBEB"
+                  BorderBrush="#FCD34D"
+                  BorderThickness="1"
+                  CornerRadius="8"
+                  Padding="12"
+                  Margin="0,0,0,14">
+            <StackPanel>
+              <TextBlock Text="Windows UIPI（系統管理員視窗）安全說明"
+                         FontWeight="SemiBold"
+                         Foreground="#92400E"
+                         Margin="0,0,0,4" />
+              <TextBlock TextWrapping="Wrap"
+                         FontSize="12"
+                         Foreground="#78350F"
+                         Text="Flowmingo 預設以一般使用者權限執行（不會頻繁跳出 UAC）。當前景焦點位於以系統管理員權限執行的視窗（例如管理員 PowerShell / CMD）時，Windows UIPI 會阻擋合成 Ctrl+V。Flowmingo 會主動偵測提權視窗並安全降級為「一鍵複製卡片」，絕不盲貼或遺失文字。" />
+            </StackPanel>
+          </Border>
+
+          <StackPanel Orientation="Horizontal">
+            <Button Content="開啟錄音 Vault 資料夾"
+                    Padding="14,6"
+                    Click="OnOpenVaultFolderClick" />
+          </StackPanel>
+        </StackPanel>
+      </ScrollViewer>
+    </TabItem>
+  </TabControl>
+</Window>

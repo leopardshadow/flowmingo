@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>Flowmingo</AssemblyName>
+    <RootNamespace>Flowmingo.Win</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Version>0.1.0</Version>
+    <Product>Flowmingo</Product>
+    <Description>Flowmingo Voice Dictation for Windows</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Prevent WinForms/GDI implicit global usings from clashing with WPF types -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NAudio" Version="2.2.1" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Flowmingo.Core\Flowmingo.Core.csproj" />
+    <ProjectReference Include="..\Flowmingo.WinKit\Flowmingo.WinKit.csproj" />
+  </ItemGroup>
+</Project>

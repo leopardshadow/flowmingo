@@ -10,7 +10,7 @@ AI 語音輸入與書面整理工具（類 Typeless 體驗），以**零遺失�
 | :--- | :---: | :--- | :--- |
 | **macOS（Apple Silicon, 15+）** | 已完成 MVP + CI 全綠 | 原生 Swift 6 / SwiftUI / CoreAudio / SQLite WAL | [docs/implementation-plan.md](docs/implementation-plan.md) |
 | **Android（API 26+）** | 已完成 MVP | 原生 Kotlin / Jetpack Compose / Voice IME / SQLite WAL | [docs/android-implementation-plan.md](docs/android-implementation-plan.md) |
-| **Windows（10 1903+ / 11, x64 & ARM64）** | 實作中 | 原生 C# / .NET 8 / WPF / WASAPI / SQLite WAL | [docs/windows-implementation-plan.md](docs/windows-implementation-plan.md) |
+| **Windows（10 1903+ / 11, x64 & ARM64）** | 已完成 MVP | 原生 C# / .NET 8 / WPF / WASAPI / SQLite WAL | [docs/windows-implementation-plan.md](docs/windows-implementation-plan.md) |
 
 ---
 
@@ -127,4 +127,50 @@ cd android
 ./gradlew ktlintCheck
 ./gradlew :core:test
 ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+```
+
+---
+
+## Windows 快速上手（Windows 10 1903+ / Windows 11，x64 & ARM64）
+
+詳細架構與零遺失設計見 [docs/windows-implementation-plan.md](docs/windows-implementation-plan.md)。
+
+### 1. 直接下載免安裝單檔版，或本機一鍵打包 `.exe`
+
+可直接從 GitHub Releases 的 **`windows-preview`** 下載 `Flowmingo-win-x64.exe`（一般 PC）或 `Flowmingo-win-arm64.exe`（ARM Windows / Apple Silicon 虛擬機）雙擊即用，免安裝 .NET Runtime；或於本機 PowerShell 一鍵建置：
+
+```powershell
+# 預設建置 win-x64 單檔可攜式執行檔（輸出於 windows\dist\win-x64\Flowmingo.exe）
+.\windows\scripts\build-win.ps1
+
+# 或同時打包 win-x64 與 win-arm64
+.\windows\scripts\build-win.ps1 -All
+```
+
+> 啟動後常駐於螢幕右下角**系統匣（System Tray）**，左鍵或右鍵點擊紅鶴麥克風圖示即可開啟與 macOS 相同的狀態選單。
+
+### 2. 初次設定
+
+1. 點擊系統匣圖示 → **設定與個人字典...**
+2. **一般設定**：填入 Gemini API Key（以 Windows DPAPI 目前使用者加密儲存；預設 `gemini-3.5-flash-lite`）並點 **測試連線**。
+3. 預設在任何 App 單擊 **`Right Alt`** 開始錄音、再單擊結束並自動整理貼上（設定頁可切換為 **`Right Ctrl`** 或自訂鍵；錄音中按 `Esc` 觸發 2 秒取消分流；游標不在輸入框或處於系統管理員視窗時會安全彈出複製卡片）。
+
+### 3. 實打真實 Gemini API 冒煙測試（Live E2E）
+
+透過獨立零測試框架依賴的 `Flowmingo.LiveE2E` CLI 驗證 合成 WAV / 自訂音檔 → Gemini API → SQLite WAL 全鏈路：
+
+```powershell
+$env:GEMINI_API_KEY = "你的_GEMINI_API_KEY"
+.\windows\scripts\run-live-e2e.ps1
+```
+
+（在 macOS / Linux 亦可執行 `GEMINI_API_KEY="你的_GEMINI_API_KEY" ./windows/scripts/run-live-e2e.sh`）
+
+### 4. 完整三層測試與嚴格 Lint / Analyzer
+
+```powershell
+cd windows
+dotnet format Flowmingo.sln --verify-no-changes
+dotnet build Flowmingo.sln --configuration Release
+dotnet test Flowmingo.sln --configuration Release --no-build
 ```

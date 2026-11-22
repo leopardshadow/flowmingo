@@ -1,0 +1,19 @@
+# Ensure consistent LF line endings across macOS, Linux, and Windows CI
+# so .editorconfig (end_of_line = lf) and dotnet format pass on windows-latest.
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.png binary
+*.jpg binary
+*.ico binary
+*.icns binary
+*.wav binary
+*.m4a binary
+*.caf binary
+*.sqlite binary
+*.db binary
+*.apk binary
+*.exe binary
+*.dll binary

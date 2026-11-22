@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>Flowmingo.LiveE2E</RootNamespace>
+    <AssemblyName>Flowmingo.LiveE2E</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Flowmingo.Core\Flowmingo.Core.csproj" />
+  </ItemGroup>
+</Project>
