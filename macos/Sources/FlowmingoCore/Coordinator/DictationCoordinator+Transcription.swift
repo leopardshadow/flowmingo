@@ -21,7 +21,92 @@ extension DictationCoordinator {
         return diskSize > 0 ? diskSize : min(0, reportedSize)
     }
 
+    public func cancelTranscriptionOrRetry(id: UUID) async throws -> RecordingRecord? {
+        if let activeTask = activeTranscriptionTasks[id] {
+            cancelledTranscriptionIDs.insert(id)
+            activeTask.cancel()
+        }
+
+        guard var record = try await dependencies.vault.fetchRecording(id: id) else {
+            await clearHUDIfShowing(recordId: id)
+            return nil
+        }
+
+        let cancellableStatuses: Set<RecordingStatus> = [
+            .recordedPending, .transcribing, .retryingScheduled, .failedActionRequired
+        ]
+        guard cancellableStatuses.contains(record.status) else {
+            return record
+        }
+
+        record.status = .cancelledSaved
+        record.errorKind = nil
+        record.errorMessage = nil
+        record.nextRetryAt = nil
+        record.updatedAt = dependencies.clock.now()
+        try await dependencies.vault.updateRecording(record)
+
+        await clearHUDIfShowing(recordId: id)
+        await emit(.cancelledSaved(record))
+        return record
+    }
+
+    public func stopAllPendingRetries() async throws -> Int {
+        for (id, task) in activeTranscriptionTasks {
+            cancelledTranscriptionIDs.insert(id)
+            task.cancel()
+        }
+
+        let targetStatuses: [RecordingStatus] = [.retryingScheduled, .transcribing, .recordedPending]
+        var stoppedIds: Set<UUID> = []
+        for status in targetStatuses {
+            let matching = try await dependencies.vault.fetchRecordings(
+                status: status,
+                searchQuery: nil,
+                limit: nil
+            )
+            for var record in matching where !stoppedIds.contains(record.id) {
+                record.status = .cancelledSaved
+                record.errorKind = nil
+                record.errorMessage = nil
+                record.nextRetryAt = nil
+                record.updatedAt = dependencies.clock.now()
+                try await dependencies.vault.updateRecording(record)
+                stoppedIds.insert(record.id)
+            }
+        }
+
+        switch hudState {
+        case .transcribing, .retrying:
+            await updateHUD(.idle)
+        default:
+            break
+        }
+
+        return stoppedIds.count
+    }
+
     func transcribeRecord(
+        id: UUID,
+        isDelayedRetry: Bool,
+        originalFocusAppBundleId: String?
+    ) async throws -> RecordingRecord {
+        let task = Task { [self] in
+            try await self.runTranscriptionAttempt(
+                id: id,
+                isDelayedRetry: isDelayedRetry,
+                originalFocusAppBundleId: originalFocusAppBundleId
+            )
+        }
+        activeTranscriptionTasks[id] = task
+        defer {
+            activeTranscriptionTasks.removeValue(forKey: id)
+            cancelledTranscriptionIDs.remove(id)
+        }
+        return try await task.value
+    }
+
+    private func runTranscriptionAttempt(
         id: UUID,
         isDelayedRetry: Bool,
         originalFocusAppBundleId: String?
@@ -42,7 +127,16 @@ extension DictationCoordinator {
             let prepared = try await prepareUploadAudio(for: record)
             tempCompressedURL = prepared.tempCompressedURL
 
+            if Task.isCancelled || cancelledTranscriptionIDs.contains(id) {
+                return try await finalizeCancelledTranscription(record: record, tempCompressedURL: tempCompressedURL)
+            }
+
             let result = try await executeTranscriptionRequest(prepared: prepared)
+
+            if Task.isCancelled || cancelledTranscriptionIDs.contains(id) {
+                return try await finalizeCancelledTranscription(record: record, tempCompressedURL: tempCompressedURL)
+            }
+
             let completed = try await persistCompletionAndPromoteAudio(
                 record: record,
                 result: result,
@@ -55,6 +149,9 @@ extension DictationCoordinator {
             )
             return completed
         } catch {
+            if error is CancellationError || Task.isCancelled || cancelledTranscriptionIDs.contains(id) {
+                return try await finalizeCancelledTranscription(record: record, tempCompressedURL: tempCompressedURL)
+            }
             if let tempCompressedURL {
                 try? FileManager.default.removeItem(at: tempCompressedURL)
             }
@@ -63,6 +160,42 @@ extension DictationCoordinator {
                 error: error,
                 isDelayedRetry: isDelayedRetry
             )
+        }
+    }
+
+    private func finalizeCancelledTranscription(
+        record: RecordingRecord,
+        tempCompressedURL: URL?
+    ) async throws -> RecordingRecord {
+        if let tempCompressedURL {
+            try? FileManager.default.removeItem(at: tempCompressedURL)
+        }
+        if let existing = try await dependencies.vault.fetchRecording(id: record.id),
+           existing.status == .cancelledSaved {
+            await clearHUDIfShowing(recordId: record.id)
+            return existing
+        }
+        var cancelled = record
+        cancelled.status = .cancelledSaved
+        cancelled.errorKind = nil
+        cancelled.errorMessage = nil
+        cancelled.nextRetryAt = nil
+        cancelled.updatedAt = dependencies.clock.now()
+        try await dependencies.vault.updateRecording(cancelled)
+        await clearHUDIfShowing(recordId: record.id)
+        return cancelled
+    }
+
+    private func clearHUDIfShowing(recordId: UUID) async {
+        switch hudState {
+        case .transcribing(let currentId) where currentId == recordId:
+            await updateHUD(.idle)
+        case .retrying(let currentId, _, _, _) where currentId == recordId:
+            await updateHUD(.idle)
+        case .actionRequired(let currentId, _, _) where currentId == recordId:
+            await updateHUD(.idle)
+        default:
+            break
         }
     }
 

@@ -125,6 +125,38 @@ extension AppState {
         }
     }
 
+    public func cancelTranscriptionOrRetry(id: UUID) {
+        Task { [weak self] in
+            guard let self, let coordinator = self.coordinator else {
+                return
+            }
+            do {
+                _ = try await coordinator.cancelTranscriptionOrRetry(id: id)
+                self.lastStatusMessage = "已停止轉錄／重試，音檔已保留於歷史紀錄。"
+            } catch {
+                self.lastStatusMessage = "取消失敗：\(error.localizedDescription)"
+            }
+            await self.refreshRecords()
+        }
+    }
+
+    public func stopAllPendingRetries() {
+        Task { [weak self] in
+            guard let self, let coordinator = self.coordinator else {
+                return
+            }
+            do {
+                let stoppedCount = try await coordinator.stopAllPendingRetries()
+                if stoppedCount > 0 {
+                    self.lastStatusMessage = "已停止 \(stoppedCount) 筆自動重試，音檔皆完整保留於歷史紀錄。"
+                }
+            } catch {
+                self.lastStatusMessage = "停止重試失敗：\(error.localizedDescription)"
+            }
+            await self.refreshRecords()
+        }
+    }
+
     public func transcribeCancelled(id: UUID) {
         Task { [weak self] in
             guard let self, let coordinator = self.coordinator else {

@@ -17,14 +17,20 @@ public struct RetryDecision: Sendable, Equatable {
     }
 }
 
-/// Exponential backoff policy ([2, 5, 15, 30, 60] seconds) and error retry classification.
+/// Exponential backoff policy ([2, 5, 15, 30, 60] seconds), auto-retry cap, and error retry classification.
 public struct ProactiveRetryPolicy: Sendable {
     public static let defaultBackoffSchedule: [TimeInterval] = [2, 5, 15, 30, 60]
+    public static let defaultMaxAutoRetries = 3
 
     public let backoffSchedule: [TimeInterval]
+    public let maxAutoRetries: Int?
 
-    public init(backoffSchedule: [TimeInterval] = ProactiveRetryPolicy.defaultBackoffSchedule) {
+    public init(
+        backoffSchedule: [TimeInterval] = ProactiveRetryPolicy.defaultBackoffSchedule,
+        maxAutoRetries: Int? = ProactiveRetryPolicy.defaultMaxAutoRetries
+    ) {
         self.backoffSchedule = backoffSchedule.isEmpty ? Self.defaultBackoffSchedule : backoffSchedule
+        self.maxAutoRetries = maxAutoRetries
     }
 
     public func delay(forRetryCount retryCount: Int) -> TimeInterval {
@@ -42,6 +48,14 @@ public struct ProactiveRetryPolicy: Sendable {
         now: Date
     ) -> RetryDecision {
         guard isRetryable(errorKind) else {
+            return RetryDecision(
+                nextStatus: .failedActionRequired,
+                delaySeconds: nil,
+                nextRetryAt: nil
+            )
+        }
+
+        if let maxAutoRetries, currentRetryCount >= maxAutoRetries {
             return RetryDecision(
                 nextStatus: .failedActionRequired,
                 delaySeconds: nil,

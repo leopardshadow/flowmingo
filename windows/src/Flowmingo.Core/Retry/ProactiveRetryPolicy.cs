@@ -15,18 +15,23 @@ public sealed record RetryDecision(
     DateTimeOffset? NextRetryAt);
 
 /// <summary>
-/// Exponential backoff policy ([2, 5, 15, 30, 60] seconds) and error retry classification.
+/// Exponential backoff policy ([2, 5, 15, 30, 60] seconds), auto-retry cap, and error retry classification.
 /// </summary>
 public sealed class ProactiveRetryPolicy
 {
     public static IReadOnlyList<double> DefaultBackoffSchedule { get; } = [2.0, 5.0, 15.0, 30.0, 60.0];
+    public const int DefaultMaxAutoRetries = 3;
 
-    public ProactiveRetryPolicy(IReadOnlyList<double>? backoffSchedule = null)
+    public ProactiveRetryPolicy(
+        IReadOnlyList<double>? backoffSchedule = null,
+        int? maxAutoRetries = DefaultMaxAutoRetries)
     {
         BackoffSchedule = backoffSchedule is { Count: > 0 } ? backoffSchedule : DefaultBackoffSchedule;
+        MaxAutoRetries = maxAutoRetries;
     }
 
     public IReadOnlyList<double> BackoffSchedule { get; }
+    public int? MaxAutoRetries { get; }
 
     public double GetDelaySeconds(int retryCount)
     {
@@ -42,6 +47,14 @@ public sealed class ProactiveRetryPolicy
         DateTimeOffset now)
     {
         if (!IsRetryable(errorKind))
+        {
+            return new RetryDecision(
+                NextStatus: RecordingStatus.FailedActionRequired,
+                DelaySeconds: null,
+                NextRetryAt: null);
+        }
+
+        if (MaxAutoRetries is int maxRetries && currentRetryCount >= maxRetries)
         {
             return new RetryDecision(
                 NextStatus: RecordingStatus.FailedActionRequired,

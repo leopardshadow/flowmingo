@@ -60,6 +60,11 @@ public sealed class ProactiveRetryPolicyTests
         RetryDecision corrupted = policy.Decide(TranscriptionErrorKind.AudioCorrupted, currentRetryCount: 0, now);
         Assert.Equal(RecordingStatus.FailedActionRequired, corrupted.NextStatus);
         Assert.Null(corrupted.NextRetryAt);
+
+        RetryDecision capped = policy.Decide(TranscriptionErrorKind.ServerError, currentRetryCount: 3, now);
+        Assert.Equal(RecordingStatus.FailedActionRequired, capped.NextStatus);
+        Assert.Null(capped.DelaySeconds);
+        Assert.Null(capped.NextRetryAt);
     }
 
     [Fact]

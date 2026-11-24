@@ -16,10 +16,11 @@ public data class RetryDecision(
 )
 
 /**
- * Exponential backoff policy ([2, 5, 15, 30, 60] seconds) and error retry classification.
+ * Exponential backoff policy ([2, 5, 15, 30, 60] seconds), auto-retry cap, and error retry classification.
  */
 public class ProactiveRetryPolicy(
     backoffScheduleSeconds: List<Double> = DEFAULT_BACKOFF_SCHEDULE,
+    public val maxAutoRetries: Int? = DEFAULT_MAX_AUTO_RETRIES,
 ) {
     public val backoffScheduleSeconds: List<Double> =
         backoffScheduleSeconds.ifEmpty { DEFAULT_BACKOFF_SCHEDULE }
@@ -44,6 +45,14 @@ public class ProactiveRetryPolicy(
             )
         }
 
+        if (maxAutoRetries != null && currentRetryCount >= maxAutoRetries) {
+            return RetryDecision(
+                nextStatus = RecordingStatus.FAILED_ACTION_REQUIRED,
+                delaySeconds = null,
+                nextRetryAt = null,
+            )
+        }
+
         val delay = delaySeconds(currentRetryCount)
         val delayMillis = (delay * 1000.0).toLong()
         return RetryDecision(
@@ -61,5 +70,6 @@ public class ProactiveRetryPolicy(
 
     public companion object {
         public val DEFAULT_BACKOFF_SCHEDULE: List<Double> = listOf(2.0, 5.0, 15.0, 30.0, 60.0)
+        public const val DEFAULT_MAX_AUTO_RETRIES: Int = 3
     }
 }

@@ -8,6 +8,8 @@ public actor DictationCoordinator {
     public private(set) var connectivity: NetworkConnectivity = .online
 
     let dependencies: DictationCoordinatorDependencies
+    var activeTranscriptionTasks: [UUID: Task<RecordingRecord, Error>] = [:]
+    var cancelledTranscriptionIDs: Set<UUID> = []
     private var hotkeyMachine = HotkeyStateMachine()
     private var silentWatchdog = SilentMicWatchdog()
     private var activeMicDeviceName: String?
@@ -191,7 +193,12 @@ public actor DictationCoordinator {
         guard var record = try await dependencies.vault.fetchRecording(id: id) else {
             throw VaultError.recordNotFound(id)
         }
+        cancelledTranscriptionIDs.remove(id)
         record.status = .recordedPending
+        record.retryCount = 0
+        record.errorKind = nil
+        record.errorMessage = nil
+        record.nextRetryAt = nil
         record.updatedAt = dependencies.clock.now()
         try await dependencies.vault.updateRecording(record)
 
@@ -205,6 +212,10 @@ public actor DictationCoordinator {
     public func retryRecording(id: UUID) async throws -> RecordingRecord {
         guard var record = try await dependencies.vault.fetchRecording(id: id) else {
             throw VaultError.recordNotFound(id)
+        }
+        cancelledTranscriptionIDs.remove(id)
+        if record.status == .failedActionRequired || record.status == .cancelledSaved {
+            record.retryCount = 0
         }
         record.status = .recordedPending
         record.updatedAt = dependencies.clock.now()
