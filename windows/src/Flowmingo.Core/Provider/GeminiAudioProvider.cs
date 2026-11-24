@@ -168,6 +168,48 @@ public static class GeminiModelPresets
     ];
 }
 
+public sealed record GeminiResiliencePolicy(
+    IReadOnlyList<TimeSpan> SameModelRetryDelays,
+    TimeSpan FallbackDelay,
+    TimeSpan TimeoutFallbackDelay,
+    IReadOnlyList<string>? FallbackModels = null)
+{
+    public static GeminiResiliencePolicy Default { get; } = new(
+        SameModelRetryDelays: [TimeSpan.FromMilliseconds(400)],
+        FallbackDelay: TimeSpan.FromMilliseconds(800),
+        TimeoutFallbackDelay: TimeSpan.FromMilliseconds(200),
+        FallbackModels: null);
+
+    public static GeminiResiliencePolicy Disabled { get; } = new(
+        SameModelRetryDelays: Array.Empty<TimeSpan>(),
+        FallbackDelay: TimeSpan.Zero,
+        TimeoutFallbackDelay: TimeSpan.Zero,
+        FallbackModels: Array.Empty<string>());
+
+    public IReadOnlyList<string> ResolveFallbackModels(string primaryModel)
+    {
+        string normalizedPrimary = (primaryModel ?? string.Empty).Trim();
+        IReadOnlyList<string> candidates = FallbackModels ?? DefaultFallbackModels(normalizedPrimary);
+        List<string> result = [];
+        foreach (string candidate in candidates)
+        {
+            string trimmed = (candidate ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(trimmed)
+                && !trimmed.Equals(normalizedPrimary, StringComparison.OrdinalIgnoreCase))
+            {
+                result.Add(trimmed);
+            }
+        }
+
+        return result;
+    }
+
+    public static IReadOnlyList<string> DefaultFallbackModels(string primaryModel) =>
+        (primaryModel ?? string.Empty).Trim().Equals("gemini-2.5-flash-lite", StringComparison.OrdinalIgnoreCase)
+            ? ["gemini-3.5-flash-lite"]
+            : ["gemini-2.5-flash-lite"];
+}
+
 /// <summary>
 /// Single-pass multimodal Gemini Flash transcription and writing-polish provider.
 /// </summary>
@@ -190,13 +232,15 @@ public sealed class GeminiAudioProvider : ITranscriptionProvider
         string model = DefaultModel,
         string baseEndpoint = DefaultBaseEndpoint,
         TimeSpan? timeout = null,
-        bool disableThinking = true)
+        bool disableThinking = true,
+        GeminiResiliencePolicy? resiliencePolicy = null)
     {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         Model = string.IsNullOrWhiteSpace(model) ? DefaultModel : model.Trim();
         BaseEndpoint = string.IsNullOrWhiteSpace(baseEndpoint) ? DefaultBaseEndpoint : baseEndpoint.Trim();
         Timeout = timeout ?? DefaultTimeout;
         DisableThinking = disableThinking;
+        ResiliencePolicy = resiliencePolicy ?? GeminiResiliencePolicy.Default;
     }
 
     public string ProviderId => "gemini-flash";
@@ -204,13 +248,20 @@ public sealed class GeminiAudioProvider : ITranscriptionProvider
     public string BaseEndpoint { get; }
     public TimeSpan Timeout { get; }
     public bool DisableThinking { get; }
+    public GeminiResiliencePolicy ResiliencePolicy { get; }
 
-    public HttpRequestData BuildHttpRequest(TranscriptionRequest request)
+    public HttpRequestData BuildHttpRequest(TranscriptionRequest request) =>
+        BuildHttpRequest(request, Model, forceLowThinking: false);
+
+    private HttpRequestData BuildHttpRequest(
+        TranscriptionRequest request,
+        string targetModel,
+        bool forceLowThinking)
     {
         ArgumentNullException.ThrowIfNull(request);
 
         string trimmedBase = BaseEndpoint.TrimEnd('/');
-        string endpointString = $"{trimmedBase}/v1beta/models/{Model}:generateContent";
+        string endpointString = $"{trimmedBase}/v1beta/models/{targetModel}:generateContent";
         if (!Uri.TryCreate(endpointString, UriKind.Absolute, out Uri? endpointUri))
         {
             throw new TranscriptionException(
@@ -221,8 +272,8 @@ public sealed class GeminiAudioProvider : ITranscriptionProvider
         string systemPrompt = PromptBuilder.BuildSystemPrompt(request.DictionaryEntries);
         JsonObject responseSchema = PromptBuilder.BuildResponseSchema();
         string base64Audio = Convert.ToBase64String(request.AudioData.Span);
-        GeminiThinkingConfig? thinkingConfig = BuildThinkingConfig();
-        double? temperature = UsesLegacySamplingParameters() ? 0.1 : null;
+        GeminiThinkingConfig? thinkingConfig = BuildThinkingConfig(targetModel, forceLowThinking);
+        double? temperature = UsesLegacySamplingParameters(targetModel) ? 0.1 : null;
 
         var payload = new GeminiGenerateContentRequest
         {
@@ -396,13 +447,114 @@ public sealed class GeminiAudioProvider : ITranscriptionProvider
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        TranscriptionException lastError;
+        try
+        {
+            return await SendAttemptAsync(request, Model, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TranscriptionException ex)
+        {
+            lastError = ex;
+        }
+
+        if (!IsInFlightRetryable(lastError))
+        {
+            throw lastError;
+        }
+
+        if (lastError.Kind != TranscriptionErrorKind.Timeout)
+        {
+            foreach (TimeSpan delay in ResiliencePolicy.SameModelRetryDelays)
+            {
+                if (delay > TimeSpan.Zero)
+                {
+                    await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                }
+
+                try
+                {
+                    return await SendAttemptAsync(request, Model, cancellationToken).ConfigureAwait(false);
+                }
+                catch (TranscriptionException ex)
+                {
+                    lastError = ex;
+                    if (!IsInFlightRetryable(lastError))
+                    {
+                        throw lastError;
+                    }
+
+                    if (lastError.Kind == TranscriptionErrorKind.Timeout)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        foreach (string fallbackModel in ResiliencePolicy.ResolveFallbackModels(Model))
+        {
+            TimeSpan delay = lastError.Kind == TranscriptionErrorKind.Timeout
+                ? ResiliencePolicy.TimeoutFallbackDelay
+                : ResiliencePolicy.FallbackDelay;
+            if (delay > TimeSpan.Zero)
+            {
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            }
+
+            try
+            {
+                return await SendAttemptAsync(request, fallbackModel, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TranscriptionException ex)
+            {
+                lastError = ex;
+                if (!IsInFlightRetryable(lastError))
+                {
+                    throw lastError;
+                }
+            }
+        }
+
+        throw lastError;
+    }
+
+    private async Task<TranscriptionResult> SendAttemptAsync(
+        TranscriptionRequest request,
+        string targetModel,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await SendSingleRequestAsync(
+                request,
+                targetModel,
+                forceLowThinking: false,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (TranscriptionException ex) when (ex.HttpStatusCode == 400
+            && IsUnsupportedMinimalThinkingBody(ex.Message))
+        {
+            return await SendSingleRequestAsync(
+                request,
+                targetModel,
+                forceLowThinking: true,
+                cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<TranscriptionResult> SendSingleRequestAsync(
+        TranscriptionRequest request,
+        string targetModel,
+        bool forceLowThinking,
+        CancellationToken cancellationToken)
+    {
         var stopwatch = Stopwatch.StartNew();
-        HttpRequestData httpRequest = BuildHttpRequest(request);
+        HttpRequestData httpRequest = BuildHttpRequest(request, targetModel, forceLowThinking);
 
         HttpResponseData response;
         try
         {
-            response = await _httpClient.SendAsync(httpRequest, cancellationToken);
+            response = await _httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -508,38 +660,53 @@ public sealed class GeminiAudioProvider : ITranscriptionProvider
         return new TranscriptionException(TranscriptionErrorKind.Unknown, exception.Message, innerException: exception);
     }
 
-    private GeminiThinkingConfig? BuildThinkingConfig()
+    private GeminiThinkingConfig? BuildThinkingConfig(string targetModel, bool forceLowThinking)
     {
         if (!DisableThinking)
         {
             return null;
         }
 
-        if (Model.Contains("2.5", StringComparison.OrdinalIgnoreCase)
-            || Model.Contains("thinking", StringComparison.OrdinalIgnoreCase))
+        if (targetModel.Contains("2.5", StringComparison.OrdinalIgnoreCase)
+            || targetModel.Contains("thinking", StringComparison.OrdinalIgnoreCase))
         {
             return new GeminiThinkingConfig { ThinkingBudget = 0 };
         }
 
-        if (Model.Contains("3.5-flash-lite", StringComparison.OrdinalIgnoreCase)
-            || Model.Contains("3.6-flash", StringComparison.OrdinalIgnoreCase)
-            || Model.Contains("3.1-flash-lite", StringComparison.OrdinalIgnoreCase))
+        if (targetModel.Contains("gemini-3", StringComparison.OrdinalIgnoreCase)
+            || targetModel.Contains("gemini-4", StringComparison.OrdinalIgnoreCase))
         {
-            return new GeminiThinkingConfig { ThinkingLevel = "minimal" };
-        }
-
-        if (Model.Contains("gemini-3", StringComparison.OrdinalIgnoreCase)
-            || Model.Contains("gemini-4", StringComparison.OrdinalIgnoreCase))
-        {
-            return new GeminiThinkingConfig { ThinkingLevel = "low" };
+            return new GeminiThinkingConfig
+            {
+                ThinkingLevel = forceLowThinking ? "low" : "minimal",
+            };
         }
 
         return null;
     }
 
-    private bool UsesLegacySamplingParameters() =>
-        Model.Contains("gemini-2", StringComparison.OrdinalIgnoreCase)
-        || Model.Contains("gemini-1", StringComparison.OrdinalIgnoreCase);
+    private static bool UsesLegacySamplingParameters(string targetModel) =>
+        targetModel.Contains("gemini-2", StringComparison.OrdinalIgnoreCase)
+        || targetModel.Contains("gemini-1", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsInFlightRetryable(TranscriptionException error) =>
+        error.Kind is TranscriptionErrorKind.ServerError
+            or TranscriptionErrorKind.RateLimited
+            or TranscriptionErrorKind.Timeout;
+
+    private static bool IsUnsupportedMinimalThinkingBody(string? body)
+    {
+        if (string.IsNullOrEmpty(body))
+        {
+            return false;
+        }
+
+        bool mentionsThinking = body.Contains("thinking", StringComparison.OrdinalIgnoreCase);
+        bool mentionsRejection = body.Contains("minimal", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("not supported", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("unsupported", StringComparison.OrdinalIgnoreCase);
+        return mentionsThinking && mentionsRejection;
+    }
 
     private static bool IsAuthInvalidBody(string? body)
     {

@@ -89,7 +89,8 @@ public struct GeminiAudioProvider: TranscriptionProvider {
     public let timeoutSeconds: TimeInterval
     public let disableThinking: Bool
     public let promptBuilder: PromptBuilder
-    private let httpClient: HTTPClient
+    public private(set) var resiliencePolicy: GeminiResiliencePolicy
+    let httpClient: HTTPClient
 
     public var providerId: String {
         "gemini-flash"
@@ -108,12 +109,27 @@ public struct GeminiAudioProvider: TranscriptionProvider {
         self.timeoutSeconds = timeoutSeconds
         self.disableThinking = disableThinking
         self.promptBuilder = promptBuilder
+        self.resiliencePolicy = .default
         self.httpClient = httpClient
     }
 
+    public func withResiliencePolicy(_ policy: GeminiResiliencePolicy) -> GeminiAudioProvider {
+        var copy = self
+        copy.resiliencePolicy = policy
+        return copy
+    }
+
     public func buildURLRequest(for request: TranscriptionRequest) throws -> URLRequest {
+        try buildURLRequest(for: request, targetModel: model, forceLowThinking: false)
+    }
+
+    func buildURLRequest(
+        for request: TranscriptionRequest,
+        targetModel: String,
+        forceLowThinking: Bool
+    ) throws -> URLRequest {
         let trimmedBase = baseURLString.hasSuffix("/") ? String(baseURLString.dropLast()) : baseURLString
-        let endpointString = "\(trimmedBase)/v1beta/models/\(model):generateContent"
+        let endpointString = "\(trimmedBase)/v1beta/models/\(targetModel):generateContent"
         guard let endpointURL = URL(string: endpointString) else {
             throw TranscriptionError(kind: .unknown, message: "Invalid Gemini endpoint URL: \(endpointString)")
         }
@@ -121,8 +137,8 @@ public struct GeminiAudioProvider: TranscriptionProvider {
         let systemPrompt = promptBuilder.buildSystemPrompt(dictionary: request.dictionaryEntries)
         let responseSchema = promptBuilder.buildResponseSchema()
         let base64Audio = request.audioData.base64EncodedString()
-        let thinkingConfig = buildThinkingConfig()
-        let temperature = usesLegacySamplingParameters() ? 0.1 : nil
+        let thinkingConfig = buildThinkingConfig(for: targetModel, forceLowThinking: forceLowThinking)
+        let temperature = usesLegacySamplingParameters(for: targetModel) ? 0.1 : nil
 
         let payload = GeminiGenerateContentRequest(
             systemInstruction: GeminiContent(parts: [GeminiPart(text: systemPrompt)]),
@@ -197,26 +213,6 @@ public struct GeminiAudioProvider: TranscriptionProvider {
         )
     }
 
-    public func transcribe(_ request: TranscriptionRequest) async throws -> TranscriptionResult {
-        let startTime = Date()
-        let urlRequest = try buildURLRequest(for: request)
-
-        let response: HTTPResponseData
-        do {
-            response = try await httpClient.send(urlRequest)
-        } catch {
-            throw Self.mapTransportError(error)
-        }
-
-        let latencyMs = Int(Date().timeIntervalSince(startTime) * 1000.0)
-        guard (200...299).contains(response.statusCode) else {
-            let bodyText = response.data.isEmpty ? nil : String(bytes: response.data, encoding: .utf8)
-            throw Self.mapHTTPStatus(response.statusCode, responseBody: bodyText)
-        }
-
-        return try parseResponse(data: response.data, latencyMs: latencyMs)
-    }
-
     public static func mapHTTPStatus(_ statusCode: Int, responseBody: String? = nil) -> TranscriptionError {
         let snippet = responseBody.map { String($0.prefix(240)) } ?? "HTTP \(statusCode)"
         let lowerBody = (responseBody ?? "").lowercased()
@@ -271,27 +267,26 @@ public struct GeminiAudioProvider: TranscriptionProvider {
         return TranscriptionError(kind: .unknown, message: error.localizedDescription)
     }
 
-    private func buildThinkingConfig() -> GeminiThinkingConfig? {
+    private func buildThinkingConfig(
+        for targetModel: String,
+        forceLowThinking: Bool
+    ) -> GeminiThinkingConfig? {
         guard disableThinking else {
             return nil
         }
-        let lowerModel = model.lowercased()
+        let lowerModel = targetModel.lowercased()
         if lowerModel.contains("2.5") || lowerModel.contains("thinking") {
             return GeminiThinkingConfig(thinkingBudget: 0, thinkingLevel: nil)
         }
-        if lowerModel.contains("3.5-flash-lite")
-            || lowerModel.contains("3.6-flash")
-            || lowerModel.contains("3.1-flash-lite") {
-            return GeminiThinkingConfig(thinkingBudget: nil, thinkingLevel: "minimal")
-        }
         if lowerModel.contains("gemini-3") || lowerModel.contains("gemini-4") {
-            return GeminiThinkingConfig(thinkingBudget: nil, thinkingLevel: "low")
+            let level = forceLowThinking ? "low" : "minimal"
+            return GeminiThinkingConfig(thinkingBudget: nil, thinkingLevel: level)
         }
         return nil
     }
 
-    private func usesLegacySamplingParameters() -> Bool {
-        let lowerModel = model.lowercased()
+    private func usesLegacySamplingParameters(for targetModel: String) -> Bool {
+        let lowerModel = targetModel.lowercased()
         return lowerModel.contains("gemini-2") || lowerModel.contains("gemini-1")
     }
 
@@ -316,82 +311,5 @@ public struct GeminiAudioProvider: TranscriptionProvider {
     private static func isUnsupportedAudioBody(_ lowerBody: String) -> Bool {
         lowerBody.contains("unsupported")
             && (lowerBody.contains("mime") || lowerBody.contains("audio") || lowerBody.contains("format"))
-    }
-}
-
-private struct GeminiGenerateContentRequest: Encodable {
-    let systemInstruction: GeminiContent
-    let contents: [GeminiContent]
-    let generationConfig: GeminiGenerationConfig
-}
-
-private struct GeminiContent: Encodable {
-    let role: String?
-    let parts: [GeminiPart]
-
-    init(role: String? = nil, parts: [GeminiPart]) {
-        self.role = role
-        self.parts = parts
-    }
-}
-
-private struct GeminiPart: Encodable {
-    let text: String?
-    let inlineData: GeminiInlineData?
-
-    init(text: String) {
-        self.text = text
-        self.inlineData = nil
-    }
-
-    init(inlineData: GeminiInlineData) {
-        self.text = nil
-        self.inlineData = inlineData
-    }
-}
-
-private struct GeminiInlineData: Encodable {
-    let mimeType: String
-    let data: String
-}
-
-private struct GeminiThinkingConfig: Encodable {
-    let thinkingBudget: Int?
-    let thinkingLevel: String?
-}
-
-private struct GeminiGenerationConfig: Encodable {
-    let responseMimeType: String
-    let temperature: Double?
-    let responseSchema: JSONValue
-    let thinkingConfig: GeminiThinkingConfig?
-}
-
-private struct GeminiGenerateContentResponse: Decodable {
-    let candidates: [GeminiCandidate]?
-}
-
-private struct GeminiCandidate: Decodable {
-    let content: GeminiResponseContent?
-}
-
-private struct GeminiResponseContent: Decodable {
-    let parts: [GeminiResponsePart]?
-}
-
-private struct GeminiResponsePart: Decodable {
-    let text: String?
-    let thought: Bool?
-}
-
-private struct GeminiStructuredDictationOutput: Decodable {
-    let rawTranscript: String
-    let polishedText: String
-    let detectedLanguages: [String]
-
-    enum CodingKeys: String, CodingKey {
-        case rawTranscript = "raw_transcript"
-        case polishedText = "polished_text"
-        case detectedLanguages = "detected_languages"
     }
 }
