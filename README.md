@@ -51,13 +51,13 @@ flowmingo/
 
 只需安裝 **Apple Command Line Tools**（`xcode-select --install`），**不需安裝完整版 Xcode** 即可編譯打包與執行實機 E2E。
 
-### 1. 一鍵打包並啟動 `Flowmingo.app`
+### 1. 一鍵編譯、安裝至 `/Applications` 並啟動 `Flowmingo.app`
 
 ```zsh
-./macos/scripts/build-app.sh
-open macos/build/Flowmingo.app
+./macos/scripts/install-app.sh
 ```
 
+> 會自動完成 Release 編譯打包、安全關閉舊行程、安裝至 `/Applications/Flowmingo.app`、處理 ad-hoc 簽章權限重置並重新啟動（若 Keychain 已有 `Flowmingo Dev` 自簽程式碼簽名憑證會自動採用並免重設權限；若僅需打包不安裝可跑 `./macos/scripts/build-app.sh`）。  
 > 啟動後為 Menu Bar 常駐程式（Dock 不會出現圖示），請點**螢幕右上角選單列的麥克風圖示**開啟選單。
 
 ### 2. 初次設定

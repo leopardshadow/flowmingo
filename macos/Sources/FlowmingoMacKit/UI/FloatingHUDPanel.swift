@@ -75,8 +75,8 @@ public struct FloatingHUDView: View {
                     micName: appState.activeMicName,
                     isSilent: silentWarning || appState.isSilentWarningActive
                 )
-            case .transcribing:
-                transcribingCard
+            case .transcribing(let recordId):
+                transcribingCard(recordId: recordId)
             case .retrying(let recordId, let errorKind, _, let nextRetryAt):
                 retryingCard(recordId: recordId, errorKind: errorKind, nextRetryAt: nextRetryAt)
             case .actionRequired(_, let errorKind, _):
@@ -225,15 +225,20 @@ public struct FloatingHUDView: View {
         .fixedSize()
     }
 
-    private var transcribingCard: some View {
+    private func transcribingCard(recordId: UUID) -> some View {
         HStack(spacing: 10) {
             ProgressView()
                 .controlSize(.small)
             Text("正在轉錄與書面整理中...")
                 .font(.subheadline.weight(.medium))
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
+            Button("取消") {
+                appState.cancelTranscriptionOrRetry(id: recordId)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
         }
-        .frame(minWidth: 280)
+        .frame(minWidth: 320)
     }
 
     private func retryingCard(
@@ -262,6 +267,12 @@ public struct FloatingHUDView: View {
 
             Spacer(minLength: 4)
 
+            Button("停止重試") {
+                appState.cancelTranscriptionOrRetry(id: recordId)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
             Button("立即重試") {
                 appState.retryRecord(id: recordId)
             }
@@ -275,8 +286,9 @@ public struct FloatingHUDView: View {
                 Image(systemName: "xmark")
             }
             .buttonStyle(.plain)
+            .help("僅隱藏提示視窗")
         }
-        .frame(minWidth: 380)
+        .frame(minWidth: 420)
     }
 
     private func actionRequiredCard(errorKind: TranscriptionErrorKind) -> some View {

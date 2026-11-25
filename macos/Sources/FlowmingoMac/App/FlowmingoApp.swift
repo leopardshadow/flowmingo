@@ -73,6 +73,18 @@ private struct MenuBarContentView: View {
                 }
             }
 
+            if case .transcribing(let recordId) = appState.hudState {
+                Button("取消目前轉錄（保留音檔）") {
+                    appState.cancelTranscriptionOrRetry(id: recordId)
+                }
+            }
+
+            if appState.activeRetryCount > 0 {
+                Button("停止所有自動重試（\(appState.activeRetryCount) 筆，保留音檔）") {
+                    appState.stopAllPendingRetries()
+                }
+            }
+
             Divider()
 
             Button("歷史紀錄...") {

@@ -84,7 +84,7 @@ final class EndToEndPipelineTests: XCTestCase {
             model: "gemini-2.5-flash",
             promptBuilder: PromptBuilder(),
             httpClient: httpClient
-        )
+        ).withResiliencePolicy(.disabled)
         let dependencies = DictationCoordinatorDependencies(
             vault: vault,
             provider: provider,

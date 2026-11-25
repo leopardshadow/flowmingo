@@ -70,5 +70,10 @@ class ProactiveRetryPolicyTest {
         assertNull(authDecision.delaySeconds)
         assertNull(authDecision.nextRetryAt)
         assertNull(policy.nextRetryTimestamp(TranscriptionErrorKind.AUTH_INVALID, currentRetryCount = 0, now = base))
+
+        val cappedDecision = policy.decide(TranscriptionErrorKind.SERVER_ERROR, currentRetryCount = 3, now = base)
+        assertEquals(RecordingStatus.FAILED_ACTION_REQUIRED, cappedDecision.nextStatus)
+        assertNull(cappedDecision.delaySeconds)
+        assertNull(cappedDecision.nextRetryAt)
     }
 }

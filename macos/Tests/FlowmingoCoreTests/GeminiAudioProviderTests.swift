@@ -176,26 +176,26 @@ final class GeminiAudioProviderTests: XCTestCase {
         XCTAssertEqual(result.rawTranscript, "測試思考模式")
     }
 
-    func testGemini35And38ModelsUseThinkingLevelWithoutLegacyTemperature() throws {
+    func testAllGemini3And4ModelsUseMinimalThinkingLevelWithoutLegacyTemperature() throws {
         let client = MockHTTPClient(nextResult: .success(HTTPResponseData(statusCode: 200, data: Data())))
         let sampleReq = TranscriptionRequest(audioData: Data("m4a".utf8), audioFormat: .m4a, apiKey: "key")
+        let models = [
+            "gemini-3.5-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-3.8-flash",
+            "gemini-4-hydrogen"
+        ]
 
-        let liteProvider = GeminiAudioProvider(model: "gemini-3.5-flash-lite", httpClient: client)
-        let liteBody = try XCTUnwrap(try liteProvider.buildURLRequest(for: sampleReq).httpBody)
-        let liteJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: liteBody) as? [String: Any])
-        let liteGen = try XCTUnwrap(liteJSON["generationConfig"] as? [String: Any])
-        let liteThinking = try XCTUnwrap(liteGen["thinkingConfig"] as? [String: Any])
-        XCTAssertEqual(liteThinking["thinkingLevel"] as? String, "minimal")
-        XCTAssertNil(liteThinking["thinkingBudget"])
-        XCTAssertNil(liteGen["temperature"])
-
-        let flash38Provider = GeminiAudioProvider(model: "gemini-3.8-flash", httpClient: client)
-        let flash38Body = try XCTUnwrap(try flash38Provider.buildURLRequest(for: sampleReq).httpBody)
-        let flash38JSON = try XCTUnwrap(JSONSerialization.jsonObject(with: flash38Body) as? [String: Any])
-        let flash38Gen = try XCTUnwrap(flash38JSON["generationConfig"] as? [String: Any])
-        let flash38Thinking = try XCTUnwrap(flash38Gen["thinkingConfig"] as? [String: Any])
-        XCTAssertEqual(flash38Thinking["thinkingLevel"] as? String, "low")
-        XCTAssertNil(flash38Gen["temperature"])
+        for model in models {
+            let provider = GeminiAudioProvider(model: model, httpClient: client)
+            let body = try XCTUnwrap(try provider.buildURLRequest(for: sampleReq).httpBody)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            let genConfig = try XCTUnwrap(json["generationConfig"] as? [String: Any])
+            let thinking = try XCTUnwrap(genConfig["thinkingConfig"] as? [String: Any])
+            XCTAssertEqual(thinking["thinkingLevel"] as? String, "minimal", "Expected minimal for \(model)")
+            XCTAssertNil(thinking["thinkingBudget"])
+            XCTAssertNil(genConfig["temperature"])
+        }
     }
 
     func testMapHTTPStatusHandles400ApiKeyInvalidAndQuotaExhausted() {

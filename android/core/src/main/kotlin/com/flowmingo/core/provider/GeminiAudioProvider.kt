@@ -7,6 +7,7 @@ import com.flowmingo.core.model.TranscriptionResult
 import com.flowmingo.core.prompt.PromptBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -82,6 +83,40 @@ public interface HttpClientAdapter {
     public suspend fun send(request: HttpRequestData): HttpResponseData
 }
 
+public data class GeminiResiliencePolicy(
+    val sameModelRetryDelaysMillis: List<Long> = listOf(400L),
+    val fallbackDelayMillis: Long = 800L,
+    val timeoutFallbackDelayMillis: Long = 200L,
+    val fallbackModels: List<String>? = null,
+) {
+    public fun resolvedFallbackModels(primaryModel: String): List<String> {
+        val normalizedPrimary = primaryModel.trim().lowercase()
+        val candidates = fallbackModels ?: defaultFallbackModels(primaryModel)
+        return candidates
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it.lowercase() != normalizedPrimary }
+    }
+
+    public companion object {
+        public val DEFAULT: GeminiResiliencePolicy = GeminiResiliencePolicy()
+
+        public val DISABLED: GeminiResiliencePolicy =
+            GeminiResiliencePolicy(
+                sameModelRetryDelaysMillis = emptyList(),
+                fallbackDelayMillis = 0L,
+                timeoutFallbackDelayMillis = 0L,
+                fallbackModels = emptyList(),
+            )
+
+        public fun defaultFallbackModels(primaryModel: String): List<String> =
+            if (primaryModel.trim().lowercase() == "gemini-2.5-flash-lite") {
+                listOf("gemini-3.5-flash-lite")
+            } else {
+                listOf("gemini-2.5-flash-lite")
+            }
+    }
+}
+
 /**
  * Single-pass multimodal Gemini Flash transcription and writing-polish provider.
  */
@@ -93,6 +128,7 @@ public class GeminiAudioProvider(
     public val disableThinking: Boolean = true,
     public val promptBuilder: PromptBuilder = PromptBuilder(),
     private val httpClient: HttpClientAdapter,
+    public val resiliencePolicy: GeminiResiliencePolicy = GeminiResiliencePolicy.DEFAULT,
 ) : TranscriptionProvider {
     override val providerId: String = "gemini-flash"
 
@@ -102,14 +138,21 @@ public class GeminiAudioProvider(
             explicitNulls = false
         }
 
-    public fun buildHttpRequest(request: TranscriptionRequest): HttpRequestData {
+    public fun buildHttpRequest(request: TranscriptionRequest): HttpRequestData =
+        buildHttpRequest(request = request, targetModel = model, forceLowThinking = false)
+
+    private fun buildHttpRequest(
+        request: TranscriptionRequest,
+        targetModel: String,
+        forceLowThinking: Boolean,
+    ): HttpRequestData {
         val trimmedBase = baseUrl.trimEnd('/')
-        val endpointUrl = "$trimmedBase/v1beta/models/$model:generateContent"
+        val endpointUrl = "$trimmedBase/v1beta/models/$targetModel:generateContent"
         val systemPrompt = promptBuilder.buildSystemPrompt(request.dictionaryEntries)
         val responseSchema = promptBuilder.buildResponseSchema()
         val base64Audio = Base64.getEncoder().encodeToString(request.audioData)
-        val thinkingConfig = buildThinkingConfig()
-        val temperature = if (usesLegacySamplingParameters()) 0.1 else null
+        val thinkingConfig = buildThinkingConfig(targetModel, forceLowThinking)
+        val temperature = if (usesLegacySamplingParameters(targetModel)) 0.1 else null
 
         val payload =
             GeminiGenerateContentRequest(
@@ -201,8 +244,80 @@ public class GeminiAudioProvider(
     }
 
     override suspend fun transcribe(request: TranscriptionRequest): TranscriptionResult {
+        var lastError: TranscriptionError =
+            try {
+                return sendAttempt(request, model)
+            } catch (e: TranscriptionError) {
+                e
+            }
+
+        if (!isInFlightRetryable(lastError)) {
+            throw lastError
+        }
+
+        if (lastError.kind != TranscriptionErrorKind.TIMEOUT) {
+            for (delayMillis in resiliencePolicy.sameModelRetryDelaysMillis) {
+                if (delayMillis > 0L) {
+                    delay(delayMillis)
+                }
+                try {
+                    return sendAttempt(request, model)
+                } catch (e: TranscriptionError) {
+                    lastError = e
+                    if (!isInFlightRetryable(lastError)) {
+                        throw lastError
+                    }
+                    if (lastError.kind == TranscriptionErrorKind.TIMEOUT) {
+                        break
+                    }
+                }
+            }
+        }
+
+        for (fallbackModel in resiliencePolicy.resolvedFallbackModels(model)) {
+            val delayMillis =
+                if (lastError.kind == TranscriptionErrorKind.TIMEOUT) {
+                    resiliencePolicy.timeoutFallbackDelayMillis
+                } else {
+                    resiliencePolicy.fallbackDelayMillis
+                }
+            if (delayMillis > 0L) {
+                delay(delayMillis)
+            }
+            try {
+                return sendAttempt(request, fallbackModel)
+            } catch (e: TranscriptionError) {
+                lastError = e
+                if (!isInFlightRetryable(lastError)) {
+                    throw lastError
+                }
+            }
+        }
+
+        throw lastError
+    }
+
+    private suspend fun sendAttempt(
+        request: TranscriptionRequest,
+        targetModel: String,
+    ): TranscriptionResult =
+        try {
+            sendSingleRequest(request, targetModel, forceLowThinking = false)
+        } catch (e: TranscriptionError) {
+            if (e.httpStatusCode == 400 && isUnsupportedMinimalThinkingBody(e.message.lowercase())) {
+                sendSingleRequest(request, targetModel, forceLowThinking = true)
+            } else {
+                throw e
+            }
+        }
+
+    private suspend fun sendSingleRequest(
+        request: TranscriptionRequest,
+        targetModel: String,
+        forceLowThinking: Boolean,
+    ): TranscriptionResult {
         val startNanos = System.nanoTime()
-        val httpRequest = buildHttpRequest(request)
+        val httpRequest = buildHttpRequest(request, targetModel, forceLowThinking)
 
         val response =
             try {
@@ -225,29 +340,30 @@ public class GeminiAudioProvider(
         return parseResponse(response.body, latencyMs)
     }
 
-    private fun buildThinkingConfig(): GeminiThinkingConfig? {
+    private fun buildThinkingConfig(
+        targetModel: String,
+        forceLowThinking: Boolean,
+    ): GeminiThinkingConfig? {
         if (!disableThinking) {
             return null
         }
-        val lowerModel = model.lowercase()
+        val lowerModel = targetModel.lowercase()
         return when {
             lowerModel.contains("2.5") || lowerModel.contains("thinking") ->
                 GeminiThinkingConfig(thinkingBudget = 0, thinkingLevel = null)
 
-            lowerModel.contains("3.5-flash-lite") ||
-                lowerModel.contains("3.6-flash") ||
-                lowerModel.contains("3.1-flash-lite") ->
-                GeminiThinkingConfig(thinkingBudget = null, thinkingLevel = "minimal")
-
             lowerModel.contains("gemini-3") || lowerModel.contains("gemini-4") ->
-                GeminiThinkingConfig(thinkingBudget = null, thinkingLevel = "low")
+                GeminiThinkingConfig(
+                    thinkingBudget = null,
+                    thinkingLevel = if (forceLowThinking) "low" else "minimal",
+                )
 
             else -> null
         }
     }
 
-    private fun usesLegacySamplingParameters(): Boolean {
-        val lowerModel = model.lowercase()
+    private fun usesLegacySamplingParameters(targetModel: String): Boolean {
+        val lowerModel = targetModel.lowercase()
         return lowerModel.contains("gemini-2") || lowerModel.contains("gemini-1")
     }
 
@@ -255,6 +371,25 @@ public class GeminiAudioProvider(
         public const val DEFAULT_MODEL: String = "gemini-3.5-flash-lite"
         public const val DEFAULT_BASE_URL: String = "https://generativelanguage.googleapis.com"
         public const val DEFAULT_TIMEOUT_MILLIS: Long = 45_000L
+
+        private fun isInFlightRetryable(error: TranscriptionError): Boolean =
+            when (error.kind) {
+                TranscriptionErrorKind.SERVER_ERROR,
+                TranscriptionErrorKind.RATE_LIMITED,
+                TranscriptionErrorKind.TIMEOUT,
+                -> true
+
+                else -> false
+            }
+
+        private fun isUnsupportedMinimalThinkingBody(lowerBody: String): Boolean {
+            val mentionsThinking = lowerBody.contains("thinking")
+            val mentionsRejection =
+                lowerBody.contains("minimal") ||
+                    lowerBody.contains("not supported") ||
+                    lowerBody.contains("unsupported")
+            return mentionsThinking && mentionsRejection
+        }
 
         public fun mapHttpStatus(
             statusCode: Int,

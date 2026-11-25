@@ -51,13 +51,19 @@ public final class PermissionManager: ObservableObject {
 
     public func requestAccessibilityPrompt() {
         let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
+        let granted = AXIsProcessTrustedWithOptions(options)
         refresh()
+        if !granted {
+            openAccessibilitySettings()
+        }
     }
 
     public func requestInputMonitoringPrompt() {
-        _ = CGRequestListenEventAccess()
+        let granted = CGRequestListenEventAccess()
         refresh()
+        if !granted {
+            openInputMonitoringSettings()
+        }
     }
 
     public func openMicrophoneSettings() {

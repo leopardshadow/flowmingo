@@ -52,6 +52,20 @@ final class ProactiveRetryPolicyTests: XCTestCase {
         }
     }
 
+    func testAutoRetryStopsAfterMaxAutoRetriesAttempts() {
+        let policy = ProactiveRetryPolicy()
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let thirdAttempt = policy.decide(errorKind: .serverError, currentRetryCount: 2, now: now)
+        XCTAssertEqual(thirdAttempt.nextStatus, .retryingScheduled)
+        XCTAssertEqual(thirdAttempt.delaySeconds, 15)
+
+        let cappedAttempt = policy.decide(errorKind: .serverError, currentRetryCount: 3, now: now)
+        XCTAssertEqual(cappedAttempt.nextStatus, .failedActionRequired)
+        XCTAssertNil(cappedAttempt.delaySeconds)
+        XCTAssertNil(cappedAttempt.nextRetryAt)
+    }
+
     func testNetworkOfflineToOnlineImmediatelyWakesAllRetryingScheduledRecords() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("flowmingo-retry-tests-\(UUID().uuidString)", isDirectory: true)

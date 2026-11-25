@@ -383,12 +383,31 @@ private struct HistoryRecordCard: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-            } else if record.status == .retryingScheduled || record.status == .failedActionRequired {
+            } else if record.status == .retryingScheduled {
                 Button("立即重試") {
                     appState.retryRecord(id: record.id)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.orange)
+                .controlSize(.small)
+
+                Button("停止重試") {
+                    appState.cancelTranscriptionOrRetry(id: record.id)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            } else if record.status == .failedActionRequired {
+                Button("立即重試") {
+                    appState.retryRecord(id: record.id)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .controlSize(.small)
+            } else if record.status == .transcribing || record.status == .recordedPending {
+                Button("取消轉錄") {
+                    appState.cancelTranscriptionOrRetry(id: record.id)
+                }
+                .buttonStyle(.bordered)
                 .controlSize(.small)
             }
 

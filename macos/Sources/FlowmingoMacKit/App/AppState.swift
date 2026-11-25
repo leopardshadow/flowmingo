@@ -116,6 +116,12 @@ public final class AppState: ObservableObject {
         }.count
     }
 
+    public var activeRetryCount: Int {
+        records.filter {
+            $0.status == .retryingScheduled || $0.status == .transcribing || $0.status == .recordedPending
+        }.count
+    }
+
     public init() {
         let defaults = UserDefaults.standard
         let savedModel = defaults.string(forKey: DefaultsKey.selectedModel) ?? GeminiAudioProvider.defaultModel

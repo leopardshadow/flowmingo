@@ -82,7 +82,7 @@ class GeminiAudioProviderTest {
     }
 
     @Test
-    fun `model-aware thinkingConfig uses low for gemini-3_8 and thinkingBudget 0 with temperature for gemini-2_5`() {
+    fun `model-aware thinkingConfig uses minimal for all gemini-3 and gemini-4 models and budget 0 for gemini-2_5`() {
         val req =
             TranscriptionRequest(
                 audioData = byteArrayOf(1, 2, 3),
@@ -90,23 +90,26 @@ class GeminiAudioProviderTest {
                 apiKey = "key",
             )
 
-        val g38 =
-            GeminiAudioProvider(
-                model = "gemini-3.8-flash",
-                httpClient = stubClient { HttpResponseData(200, ByteArray(0)) },
+        for (model in listOf("gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen")) {
+            val provider =
+                GeminiAudioProvider(
+                    model = model,
+                    httpClient = stubClient { HttpResponseData(200, ByteArray(0)) },
+                )
+            val body = json.parseToJsonElement(String(provider.buildHttpRequest(req).body)).jsonObject
+            val genConfig = body["generationConfig"]?.jsonObject
+            assertEquals(
+                "minimal",
+                genConfig
+                    ?.get("thinkingConfig")
+                    ?.jsonObject
+                    ?.get("thinkingLevel")
+                    ?.jsonPrimitive
+                    ?.content,
+                "Expected minimal thinkingLevel for $model",
             )
-        val g38Body = json.parseToJsonElement(String(g38.buildHttpRequest(req).body)).jsonObject
-        val g38Config = g38Body["generationConfig"]?.jsonObject
-        assertEquals(
-            "low",
-            g38Config
-                ?.get("thinkingConfig")
-                ?.jsonObject
-                ?.get("thinkingLevel")
-                ?.jsonPrimitive
-                ?.content,
-        )
-        assertNull(g38Config?.get("temperature"))
+            assertNull(genConfig?.get("temperature"))
+        }
 
         val g25 =
             GeminiAudioProvider(
@@ -229,5 +232,171 @@ class GeminiAudioProviderTest {
                 TranscriptionErrorKind.NETWORK_OFFLINE,
                 GeminiAudioProvider.mapTransportError(UnknownHostException("generativelanguage.googleapis.com")).kind,
             )
+        }
+
+    @Test
+    fun `transient 503 retries silently on primary model then falls back to gemini-2_5-flash-lite`() =
+        runTest {
+            val fastPolicy =
+                GeminiResiliencePolicy(
+                    sameModelRetryDelaysMillis = listOf(0L),
+                    fallbackDelayMillis = 0L,
+                    timeoutFallbackDelayMillis = 0L,
+                )
+            val successJson =
+                """
+                {
+                  "candidates": [
+                    {
+                      "content": {
+                        "parts": [
+                          {
+                            "text": "{\"raw_transcript\":\"備援成功\",\"polished_text\":\"備援成功。\",\"detected_languages\":[\"zh-TW\"]}"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+                """.trimIndent()
+            val seenUrls = mutableListOf<String>()
+            var calls = 0
+            val provider =
+                GeminiAudioProvider(
+                    model = "gemini-3.5-flash-lite",
+                    httpClient =
+                        stubClient { req ->
+                            seenUrls.add(req.url)
+                            calls += 1
+                            if (calls <= 2) {
+                                HttpResponseData(503, """{"error":{"status":"UNAVAILABLE"}}""".toByteArray())
+                            } else {
+                                HttpResponseData(200, successJson.toByteArray())
+                            }
+                        },
+                    resiliencePolicy = fastPolicy,
+                )
+
+            val result =
+                provider.transcribe(
+                    TranscriptionRequest(byteArrayOf(1, 2), AudioFormat.M4A, apiKey = "k"),
+                )
+
+            assertEquals("備援成功。", result.polishedText)
+            assertEquals(3, seenUrls.size)
+            assertTrue(seenUrls[0].contains("gemini-3.5-flash-lite:generateContent"))
+            assertTrue(seenUrls[1].contains("gemini-3.5-flash-lite:generateContent"))
+            assertTrue(seenUrls[2].contains("gemini-2.5-flash-lite:generateContent"))
+        }
+
+    @Test
+    fun `unsupported minimal thinking 400 automatically downgrades to low`() =
+        runTest {
+            val fastPolicy = GeminiResiliencePolicy.DISABLED
+            val successJson =
+                """
+                {
+                  "candidates": [
+                    {
+                      "content": {
+                        "parts": [
+                          {
+                            "text": "{\"raw_transcript\":\"改用 low\",\"polished_text\":\"改用 low。\",\"detected_languages\":[\"zh-TW\"]}"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+                """.trimIndent()
+            val capturedLevels = mutableListOf<String?>()
+            var attempt = 0
+            val provider =
+                GeminiAudioProvider(
+                    model = "gemini-3.8-flash",
+                    httpClient =
+                        stubClient { req ->
+                            val body = json.parseToJsonElement(String(req.body)).jsonObject
+                            val level =
+                                body["generationConfig"]
+                                    ?.jsonObject
+                                    ?.get("thinkingConfig")
+                                    ?.jsonObject
+                                    ?.get("thinkingLevel")
+                                    ?.jsonPrimitive
+                                    ?.content
+                            capturedLevels.add(level)
+                            attempt += 1
+                            if (attempt == 1) {
+                                val errJson =
+                                    """{"error":{"message":"Thinking level MINIMAL is not supported."}}"""
+                                HttpResponseData(400, errJson.toByteArray())
+                            } else {
+                                HttpResponseData(200, successJson.toByteArray())
+                            }
+                        },
+                    resiliencePolicy = fastPolicy,
+                )
+
+            val result =
+                provider.transcribe(
+                    TranscriptionRequest(byteArrayOf(1, 2), AudioFormat.M4A, apiKey = "k"),
+                )
+
+            assertEquals("改用 low。", result.polishedText)
+            assertEquals(listOf("minimal", "low"), capturedLevels)
+        }
+
+    @Test
+    fun `timeout immediately falls back to secondary model without retrying primary`() =
+        runTest {
+            val fastPolicy =
+                GeminiResiliencePolicy(
+                    sameModelRetryDelaysMillis = listOf(0L),
+                    fallbackDelayMillis = 0L,
+                    timeoutFallbackDelayMillis = 0L,
+                )
+            val successJson =
+                """
+                {
+                  "candidates": [
+                    {
+                      "content": {
+                        "parts": [
+                          {
+                            "text": "{\"raw_transcript\":\"逾時備援\",\"polished_text\":\"逾時備援。\",\"detected_languages\":[\"zh-TW\"]}"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+                """.trimIndent()
+            val seenUrls = mutableListOf<String>()
+            var calls = 0
+            val provider =
+                GeminiAudioProvider(
+                    model = "gemini-3.6-flash",
+                    httpClient =
+                        stubClient { req ->
+                            seenUrls.add(req.url)
+                            calls += 1
+                            if (calls == 1) {
+                                throw SocketTimeoutException("read timed out")
+                            }
+                            HttpResponseData(200, successJson.toByteArray())
+                        },
+                    resiliencePolicy = fastPolicy,
+                )
+
+            val result =
+                provider.transcribe(
+                    TranscriptionRequest(byteArrayOf(1, 2), AudioFormat.M4A, apiKey = "k"),
+                )
+
+            assertEquals("逾時備援。", result.polishedText)
+            assertEquals(2, seenUrls.size)
+            assertTrue(seenUrls[0].contains("gemini-3.6-flash:generateContent"))
+            assertTrue(seenUrls[1].contains("gemini-2.5-flash-lite:generateContent"))
         }
 }
