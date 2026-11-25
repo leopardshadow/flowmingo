@@ -99,7 +99,14 @@ ${ICON_PLIST_ENTRY}    <key>CFBundleIdentifier</key>
 </plist>
 EOF
 
-CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+if [[ -z "${CODESIGN_IDENTITY:-}" ]]; then
+  if command -v security >/dev/null 2>&1 \
+    && security find-identity -v -p codesigning 2>/dev/null | grep -Fq '"Flowmingo Dev"'; then
+    CODESIGN_IDENTITY="Flowmingo Dev"
+  else
+    CODESIGN_IDENTITY="-"
+  fi
+fi
 echo "==> Code signing ${APP_BUNDLE} (identity: ${CODESIGN_IDENTITY})..."
 codesign --force --deep --sign "${CODESIGN_IDENTITY}" "${APP_BUNDLE}"
 

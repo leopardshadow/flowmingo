@@ -38,6 +38,7 @@ jobs:
       - name: Validate shell scripts syntax
         run: |
           bash -n macos/scripts/build-app.sh
+          bash -n macos/scripts/install-app.sh
           bash -n macos/scripts/run-live-e2e.sh
 
       - name: Assemble and verify Flowmingo.app bundle
